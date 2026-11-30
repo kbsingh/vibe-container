@@ -5,9 +5,10 @@
 #   vibe-container-run [--name NAME] [--image IMG] [--tpl-dir DIR] <data-dir> [vibe args...]
 #
 # The data dir is mounted at /data inside the container and vibe starts there.
-# Everything after <data-dir> is passed verbatim to the vibe CLI (the wrapper
-# only prepends --trust); vibe itself reports invalid arguments, and its exit
-# code is propagated by this script. Wrapper options must come before
+# Everything after <data-dir> is passed verbatim to the vibe CLI; vibe itself
+# reports invalid arguments, and its exit code is propagated by this script.
+# --trust is injected only per VIBE_CONTAINER_TRUST (default auto: only when
+# the host trust database trusts the data dir). Wrapper options must come before
 # <data-dir>; an explicit '--' before the data dir is also accepted.
 #
 # Mounts (rootless, --userns=keep-id). Everything from the host is read-only
@@ -53,6 +54,10 @@ Everything after <data-dir> is passed verbatim to the vibe CLI, e.g.:
   vibe-container-run ~/src/myproject
   vibe-container-run ~/src/myproject -- -c
   vibe-container-run ~/src/myproject -- -p "summarize this repo" --auto-approve
+
+Env: VIBE_CONTAINER_TRUST=auto|always|never  (default auto: inject --trust only
+     when the host trust db trusts the data dir; always = old behaviour)
+     VIBE_CONTAINER_ALLOW_SHARED_DATA=1      (allow two containers on one data dir)
 EOF
 }
 
@@ -72,6 +77,22 @@ while [[ $# -gt 0 ]]; do
 done
 
 die() { echo "vibe-container-run: $*" >&2; exit 1; }
+
+# host_trusts_data_dir - exit 0 if the host vibe trust database trusts the
+# resolved data dir (a trusted parent folder covers its subfolders). Parses
+# the simple 'trusted = [ ... ]' TOML array with sed/grep only.
+host_trusts_data_dir() {
+    local db="$VIBE_HOME_HOST/trusted_folders.toml"
+    [[ -f "$db" ]] || return 1
+    local t
+    while IFS= read -r t; do
+        [[ -z "$t" ]] && continue
+        if [[ "$DATA_DIR" == "$t" || "$DATA_DIR" == "$t"/* ]]; then
+            return 0
+        fi
+    done < <(sed -n '/^trusted[[:space:]]*=/,/^]/p' "$db" | grep -oE '"[^"]+"' | tr -d '"')
+    return 1
+}
 
 [[ $# -ge 1 ]] || { usage >&2; exit 2; }
 DATA_DIR_RAW="$1"
@@ -101,9 +122,10 @@ IMAGE="${IMAGE:-${VIBE_CONTAINER_IMAGE:-$VIBE_CONTAINER_IMAGE_REPO:latest}}"
 podman image exists "$IMAGE" 2>/dev/null \
     || die "image '$IMAGE' not found locally; build it first: vibe-container-build (or ./install.sh)"
 
-# Data dir (mounted at /data).
+# Data dir (mounted at /data). Never allow /.
 [[ -d "$DATA_DIR_RAW" ]] || die "data dir '$DATA_DIR_RAW' does not exist or is not a directory"
 DATA_DIR="$(realpath -- "$DATA_DIR_RAW")"
+[[ "$DATA_DIR" != "/" ]] || die "refusing to use / as the data dir"
 
 # Vibe home on the host (mounted ro at /vibe-home-ro; vibe loads .env from the
 # seeded copy at /data/.vibe-home).
@@ -113,28 +135,59 @@ VIBE_HOME_HOST="${VIBE_HOME:-$HOME/.vibe}"
 # Template dir (mounted ro under the container's vibe home).
 TPL_DIR="${TPL_DIR_OPT:-${VIBE_CONTAINER_TPL_DIR:-$VIBE_HOME_HOST/container_tpl}}"
 
-# Container name: explicit, or derived from the data dir path.
+# Container name: explicit, or derived from the data dir path, sanitized to
+# podman's allowed name charset ([a-zA-Z0-9][a-zA-Z0-9_.-]*).
 if [[ -z "$NAME" ]]; then
+    safe_base="$(basename -- "$DATA_DIR" | sed -e 's/[^a-zA-Z0-9_.-]/_/g' -e 's/^[^a-zA-Z0-9]//' | cut -c1-40)"
+    [[ -n "$safe_base" ]] || safe_base="data"
     hash="$(printf '%s' "$DATA_DIR" | sha1sum | cut -c1-8)"
-    NAME="vibe-$(basename -- "$DATA_DIR")-${hash}"
+    NAME="vibe-${safe_base}-${hash}"
 fi
 mapfile -t PODMAN_EXTRA < <(vibe_container_podman_extra_args)
 
-if [[ -n "$(podman "${PODMAN_EXTRA[@]}" ps --filter "name=^/${NAME}$" --format '{{.Names}}')" ]]; then
-    die "a container named '$NAME' is already running; choose another with --name NAME"
+# Name collisions: refuse when running; reclaim a stopped leftover only when
+# it is ours (marker label) AND bound to this same data dir.
+if podman "${PODMAN_EXTRA[@]}" container exists "$NAME" 2>/dev/null; then
+    cstate="$(podman container inspect --format '{{.State.Status}}' "$NAME" 2>/dev/null || echo unknown)"
+    if [[ "$cstate" == "running" ]]; then
+        die "a container named '$NAME' is already running; choose another with --name NAME"
+    fi
+    cmarker="$(podman container inspect --format '{{index .Config.Labels "vibe.container"}}' "$NAME" 2>/dev/null || true)"
+    cdata="$(podman container inspect --format '{{index .Config.Labels "vibe.data-dir"}}' "$NAME" 2>/dev/null || true)"
+    if [[ "$cmarker" == "true" && "$cdata" == "$DATA_DIR" ]]; then
+        echo "vibe-container-run: removing stopped leftover container '$NAME' ($cdata)"
+        podman "${PODMAN_EXTRA[@]}" rm -f "$NAME" >/dev/null
+    else
+        die "a stopped container named '$NAME' exists but is not a vibe leftover for $DATA_DIR; choose another with --name NAME"
+    fi
 fi
-# A stopped leftover with the same name (e.g. after kill -9, when --rm could
-# not clean up) would make 'podman run --name' fail. Remove it, but only if
-# it carries our marker label - never touch unrelated containers.
-if [[ -n "$(podman "${PODMAN_EXTRA[@]}" ps -a --filter "name=^/${NAME}$" --filter "label=$LABEL_MARKER" --format '{{.Names}}')" ]]; then
-    echo "vibe-container-run: removing stopped leftover container '$NAME'"
-    podman "${PODMAN_EXTRA[@]}" rm -f "$NAME" >/dev/null
+
+# Guard against two containers sharing one data dir (racing writes to
+# /data/.vibe-home), unless explicitly allowed.
+if [[ "${VIBE_CONTAINER_ALLOW_SHARED_DATA:-0}" != "1" ]]; then
+    others="$(podman "${PODMAN_EXTRA[@]}" ps --filter "label=$LABEL_DATA_DIR=$DATA_DIR" --format '{{.Names}}' 2>/dev/null || true)"
+    if [[ -n "$others" ]]; then
+        die "data dir $DATA_DIR is already used by running container(s): $(echo "$others" | tr '\n' ' '); override with VIBE_CONTAINER_ALLOW_SHARED_DATA=1"
+    fi
+fi
+
+# Warn when the data dir is a git repo that could accidentally commit the
+# container runtime state dir.
+if [[ -d "$DATA_DIR/.git" ]]; then
+    if ! grep -qE '\.vibe-home' "$DATA_DIR/.gitignore" 2>/dev/null \
+       && ! grep -qE '\.vibe-home' "$DATA_DIR/.git/info/exclude" 2>/dev/null; then
+        echo "vibe-container-run: warning: $DATA_DIR is a git repo but .vibe-home/ is not ignored there;" >&2
+        echo "vibe-container-run:   add '.vibe-home/' to $DATA_DIR/.git/info/exclude to avoid committing container state" >&2
+    fi
 fi
 
 mounts=(
     -v "$DATA_DIR:$CONTAINER_DATA_DIR:z"
     -v "$VIBE_HOME_HOST:$CONTAINER_VIBE_HOME_RO:ro,z"
 )
+# Credentials: mount the host .env read-only into the runtime vibe home (the
+# entrypoint seed never copies it). We never read or print its contents here.
+[[ -f "$VIBE_HOME_HOST/.env" ]] && mounts+=(-v "$VIBE_HOME_HOST/.env:$CONTAINER_VIBE_HOME/.env:ro,z")
 [[ -f "$HOME/.gitconfig" ]] && mounts+=(-v "$HOME/.gitconfig:$CONTAINER_HOME/.gitconfig:ro,z")
 [[ -d "$HOME/.config/git" ]] && mounts+=(-v "$HOME/.config/git:$CONTAINER_HOME/.config/git:ro,z")
 if [[ -d "$TPL_DIR" ]]; then
@@ -144,10 +197,28 @@ else
     echo "vibe-container-run: set VIBE_CONTAINER_TPL_DIR or re-run install.sh to create the default." >&2
 fi
 
-envs=(-e "VIBE_HOME=$CONTAINER_VIBE_HOME" -e "VIBE_CONTAINER_TPL=$CONTAINER_TPL_DIR" -e "TERM=${TERM:-xterm-256color}")
+envs=(-e "VIBE_HOME=$CONTAINER_VIBE_HOME" -e "VIBE_CONTAINER_TPL=$CONTAINER_TPL_DIR" -e "CONTAINER_VIBE_HOME_RO=$CONTAINER_VIBE_HOME_RO" -e "TERM=${TERM:-xterm-256color}")
 # If the key is in the host environment, forward it too (vibe also reads
 # $VIBE_HOME/.env inside the container; we never read or print it here).
 [[ -n "${MISTRAL_API_KEY:-}" ]] && envs+=(-e MISTRAL_API_KEY)
+
+# Trust: --trust lets a data dir load its project-local .vibe/ config, hooks
+# and AGENTS.md, so only inject it deliberately (default: when the host trust
+# database already trusts this folder).
+trust_mode="${VIBE_CONTAINER_TRUST:-auto}"
+case "$trust_mode" in
+    auto|always|never) ;;
+    *) die "VIBE_CONTAINER_TRUST must be auto|always|never (got '$trust_mode')" ;;
+esac
+TRUST_ARGS=()
+if [[ "$trust_mode" == "always" ]]; then
+    TRUST_ARGS=(--trust)
+elif [[ "$trust_mode" == "auto" ]] && host_trusts_data_dir; then
+    TRUST_ARGS=(--trust)
+elif [[ "$trust_mode" == "auto" ]]; then
+    echo "vibe-container-run: note: $DATA_DIR is not in the host trusted_folders.toml; running untrusted" >&2
+    echo "vibe-container-run:   (project .vibe/ config, hooks and AGENTS.md ignored; pass --trust to vibe or set VIBE_CONTAINER_TRUST=always)" >&2
+fi
 
 # Interactive TUI only when stdin is a terminal; headless (-p) runs need no -t.
 tty_args=()
@@ -169,10 +240,15 @@ podman "${PODMAN_EXTRA[@]}" run --rm --pull=never \
     --name "$NAME" \
     --userns=keep-id \
     --cap-drop=ALL \
+    --security-opt=no-new-privileges \
+    --init \
+    --read-only \
+    --tmpfs /tmp \
+    --tmpfs "$CONTAINER_HOME" \
     --label "$LABEL_MARKER" \
     --label "$LABEL_DATA_DIR=$DATA_DIR" \
     "${mounts[@]}" "${envs[@]}" "${tty_args[@]}" \
-    "$IMAGE" "${VIBE_ARGS[@]}"
+    "$IMAGE" ${TRUST_ARGS[@]+"${TRUST_ARGS[@]}"} "${VIBE_ARGS[@]}"
 rc=$?
 set -e
 
