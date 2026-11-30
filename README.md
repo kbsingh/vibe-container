@@ -93,26 +93,27 @@ Set `VIBE_CONTAINER_TPL_DIR` to use several template sets.
 Updates happen by **rebuilding the image**, never inside a container: containers are `--rm`, so the image is the source of truth. (The template config sets `enable_update_checks = false`; an in-container `vibe update` would be lost on exit anyway.)
 
 ```sh
-vibe-container-update --check    # report only: exit 0 = up to date, 1 = update available
-vibe-container-update            # rebuild if needed; moves :latest after a successful build + smoke test
+vibe-container-update --check    # report only: exit 0 = up to date, 1 = update available, 2 = error/unknown
+vibe-container-update            # rebuild if needed; :latest moves only after a passing smoke test
 vibe-container-update --prune    # also delete old unused localhost/vibe:* tags and dangling vibe builds
 vibe-container-build             # force a rebuild directly (same as install.sh's build step)
+install.sh --scripts-only        # refresh the wrapper scripts after 'git pull' (no rebuild)
 ```
 
 `vibe-container-update` decides by comparing:
 
-- the latest `mistral-vibe` on PyPI vs the `vibe.build-version` label of `localhost/vibe:latest`, and
-- the remote digest of the base image (a registry HEAD request, no download) vs the `vibe.base-digest` label recorded at build time — so UBI security updates trigger a rebuild too.
+- the target `mistral-vibe` version (`$VIBE_VERSION` if pinned, else latest on PyPI) vs the `vibe.build-version` label of `localhost/vibe:latest`, and
+- the current digest of the base image recorded in the image's `vibe.base-image` label (pulled with a cached `podman pull`, then compared against the recorded `vibe.base-digest`) — so UBI security updates trigger a rebuild too. A failed base check is reported as UNKNOWN (exit 2 in `--check` mode), never as "up to date".
 
-Version resolution at build time: `--version` flag → `$VIBE_VERSION` → latest from PyPI. Each build is tagged `localhost/vibe:<version>-<yyyymmdd>` and `localhost/vibe:latest` is moved to it.
+Version resolution at build time: `--version` flag → `$VIBE_VERSION` → latest from PyPI. Each build is tagged `localhost/vibe:<version>-<yyyymmddThhmmss>` (unique per build, so same-day rebuilds keep the old tag as a rollback point) and `localhost/vibe:latest` is moved to it only after the smoke test passes.
 
 What that means day to day:
 
 - **Running containers keep their old image** until restarted. `vibe-container-ps` shows each one's image tag and `VIBE BUILD` column; to move an instance, exit it and re-run the same `vibe-container-run <dir>` command (new runs default to `:latest`).
-- **Rollback**: `vibe-container-run --image localhost/vibe:<old-version>-<date> <dir>`, or set `VIBE_CONTAINER_IMAGE`. Old tags stay local until pruned.
-- **Your data is never touched**: `/data` and `~/.vibe` (sessions, history, `.env`, skills) are mounts, not image content.
-- **Pinning the base**: `ubi10/ubi:latest` is a moving tag; to freeze it, set `VIBE_CONTAINER_BASE_IMAGE` to a digest, e.g. `registry.access.redhat.com/ubi10/ubi@sha256:...`.
-- **Automation**: run it from a systemd user timer or cron, e.g. weekly `vibe-container-update --prune`, daily `vibe-container-update --check` (notify when exit code is 1). A failed build never moves `:latest` — it stays on the last image that passed the smoke test.
+- **Rollback**: `vibe-container-run --image localhost/vibe:<old-version>-<timestamp> <dir>`, or set `VIBE_CONTAINER_IMAGE`. Old tags stay local until pruned.
+- **Your host is never modified**: `/data` is written (your project + the per-dir runtime state), `~/.vibe` and everything else mounted from the host is read-only.
+- **Pinning the base**: `ubi10/ubi:latest` is a moving tag, but builds already resolve it to a digest (`FROM <repo>@<digest>`); to track a different tag, set `VIBE_CONTAINER_BASE_IMAGE`.
+- **Automation**: run it from a systemd user timer or cron, e.g. weekly `vibe-container-update --prune`, daily `vibe-container-update --check` (notify on exit 1). A failed build or smoke test never moves `:latest` — it stays on the last image that passed.
 
 ## Notes and limitations
 
