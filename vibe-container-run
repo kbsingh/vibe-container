@@ -95,7 +95,8 @@ podman image exists "$IMAGE" 2>/dev/null \
 [[ -d "$DATA_DIR_RAW" ]] || die "data dir '$DATA_DIR_RAW' does not exist or is not a directory"
 DATA_DIR="$(realpath -- "$DATA_DIR_RAW")"
 
-# Vibe home on the host (mounted rw at /vibe-home; vibe loads .env from there).
+# Vibe home on the host (mounted ro at /vibe-home-ro; vibe loads .env from the
+# seeded copy at /data/.vibe-home).
 VIBE_HOME_HOST="${VIBE_HOME:-$HOME/.vibe}"
 [[ -d "$VIBE_HOME_HOST" ]] || die "vibe home '$VIBE_HOME_HOST' not found; run vibe once on the host, or set VIBE_HOME"
 
@@ -107,8 +108,17 @@ if [[ -z "$NAME" ]]; then
     hash="$(printf '%s' "$DATA_DIR" | sha1sum | cut -c1-8)"
     NAME="vibe-$(basename -- "$DATA_DIR")-${hash}"
 fi
-if [[ -n "$(podman ps --filter "name=^/${NAME}$" --format '{{.Names}}')" ]]; then
+mapfile -t PODMAN_EXTRA < <(vibe_container_podman_extra_args)
+
+if [[ -n "$(podman "${PODMAN_EXTRA[@]}" ps --filter "name=^/${NAME}$" --format '{{.Names}}')" ]]; then
     die "a container named '$NAME' is already running; choose another with --name NAME"
+fi
+# A stopped leftover with the same name (e.g. after kill -9, when --rm could
+# not clean up) would make 'podman run --name' fail. Remove it, but only if
+# it carries our marker label - never touch unrelated containers.
+if [[ -n "$(podman "${PODMAN_EXTRA[@]}" ps -a --filter "name=^/${NAME}$" --filter "label=$LABEL_MARKER" --format '{{.Names}}')" ]]; then
+    echo "vibe-container-run: removing stopped leftover container '$NAME'"
+    podman "${PODMAN_EXTRA[@]}" rm -f "$NAME" >/dev/null
 fi
 
 mounts=(
@@ -143,8 +153,6 @@ echo "  vibe home:  $VIBE_HOME_HOST -> $CONTAINER_VIBE_HOME_RO (ro); runtime sta
 if [[ ${#VIBE_ARGS[@]} -gt 0 ]]; then
     echo "  vibe args: ${VIBE_ARGS[*]}"
 fi
-
-mapfile -t PODMAN_EXTRA < <(vibe_container_podman_extra_args)
 
 set +e
 podman "${PODMAN_EXTRA[@]}" run --rm --pull=never \
