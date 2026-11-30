@@ -11,9 +11,9 @@ in, so you never log in inside a container.
 
 ## Requirements
 
-- Fedora or RHEL with **rootless Podman >= 4** (>= 5 recommended), `containers-common` (SELinux `:z` volume labeling), and subuid/subgid entries for your user
+- Fedora or RHEL with **rootless Podman >= 4** (>= 5 recommended), `containers-common` (SELinux `:z` volume labeling), and subuid/subgid entries for your user; likely works on other Linux distro's  as well; do open issues and provide feedback if there are challenges.
 - Network access to `registry.access.redhat.com` (UBI10 base), `astral.sh` (uv), and `pypi.org` (mistral-vibe) at build time
-- An existing vibe home (`~/.vibe`) with `MISTRAL_API_KEY` in `~/.vibe/.env` — browser sign-in cannot work inside a container, the API key is the auth path
+- An existing vibe home (`~/.vibe`) with `MISTRAL_API_KEY` in `~/.vibe/.env` — browser sign-in cannot work inside a container, the API key is the auth path 
 
 ## Quick start
 
@@ -124,17 +124,3 @@ What that means day to day:
   `vibe-container-update`); the new image gets a new versioned tag and
   `latest` moves to it. Old tags stay available for rollback via `--image`.
 
-## Repo layout
-
-```
-├── Containerfile          # UBI10-based image, multi-arch
-├── entrypoint.sh          # exec vibe --trust "$@" in /data
-├── install.sh             # prereq checks + build + install + instructions
-├── vibe-container-build   # build the image (versioned + latest tags)
-├── vibe-container-run     # run one instance on a data dir
-├── vibe-container-ps      # list running vibe containers
-├── vibe-container-update  # check for/apply updates, optional prune of old images
-├── vibe-container-env.sh  # shared constants, sourced by the scripts
-├── templates/             # seeds ~/.vibe/container_tpl
-└── README.md
-```
