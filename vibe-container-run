@@ -14,7 +14,8 @@
 # Mounts (rootless, --userns=keep-id). Everything from the host is read-only
 # (ro,z) except the data dir, which is the user's own working content:
 #   <data-dir>                        -> /data:z                       (rw)
-#   $VIBE_HOME (default ~/.vibe)      -> /vibe-home-ro:ro,z             (host state)
+#   $VIBE_HOME (default ~/.vibe)      -> /vibe-home-ro:ro,z             (host state,
+#                        including .env; the entrypoint symlinks it into the runtime home)
 #   $VIBE_CONTAINER_TPL_DIR           -> /vibe-home-ro/container_tpl:ro,z
 #   ~/.gitconfig (if present)         -> /home/vibe/.gitconfig:ro,z
 #   ~/.config/git (if present)        -> /home/vibe/.config/git:ro,z
@@ -185,9 +186,9 @@ mounts=(
     -v "$DATA_DIR:$CONTAINER_DATA_DIR:z"
     -v "$VIBE_HOME_HOST:$CONTAINER_VIBE_HOME_RO:ro,z"
 )
-# Credentials: mount the host .env read-only into the runtime vibe home (the
-# entrypoint seed never copies it). We never read or print its contents here.
-[[ -f "$VIBE_HOME_HOST/.env" ]] && mounts+=(-v "$VIBE_HOME_HOST/.env:$CONTAINER_VIBE_HOME/.env:ro,z")
+# Credentials come from the read-only /vibe-home-ro mount; the entrypoint
+# symlinks \$VIBE_HOME/.env to /vibe-home-ro/.env (never copied into /data).
+# We never read or print the .env contents here.
 [[ -f "$HOME/.gitconfig" ]] && mounts+=(-v "$HOME/.gitconfig:$CONTAINER_HOME/.gitconfig:ro,z")
 [[ -d "$HOME/.config/git" ]] && mounts+=(-v "$HOME/.config/git:$CONTAINER_HOME/.config/git:ro,z")
 if [[ -d "$TPL_DIR" ]]; then

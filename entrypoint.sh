@@ -29,6 +29,12 @@ MANAGED="config.toml hooks.toml skills agents prompts AGENTS.md"
 
 if [ -d "$RO_HOME" ] && [ -n "$(ls -A "$RO_HOME" 2>/dev/null)" ]; then
     mkdir -p "$VIBE_STATE"
+    # Credentials: link .env to the read-only host copy instead of copying it,
+    # so no credential file ever lands in the project tree (and no nested file
+    # mount is needed inside /data).
+    if [ -f "$RO_HOME/.env" ]; then
+        ln -sfn "$RO_HOME/.env" "$VIBE_STATE/.env"
+    fi
     for item in $MANAGED; do
         if [ -e "$RO_HOME/$item" ]; then
             rm -rf "$VIBE_STATE/$item"
