@@ -46,7 +46,8 @@ ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python \
     UV_TOOL_DIR=/opt/uv-tools \
     UV_TOOL_BIN_DIR=/usr/local/bin \
     PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin" \
-    VIBE_HOME=/vibe-home \
+    VIBE_HOME=/data/.vibe-home \
+    VIBE_CONTAINER_TPL=/vibe-home-ro/container_tpl \
     HOME=/home/vibe \
     TERM=xterm-256color
 RUN uv python install 3.14 \
@@ -58,10 +59,14 @@ RUN uv python install 3.14 \
 
 # Mount points and the entrypoint. The directories are world-writable so that
 # a rootless container started with --userns=keep-id (any host uid) can use
-# them even before volumes are mounted over.
+# them even before volumes are mounted over. At runtime the run script mounts:
+#   /data          rw  - the user's working content (also holds /data/.vibe-home,
+#                        the persistent runtime VIBE_HOME seeded from -ro)
+#   /vibe-home-ro  ro  - the host's $VIBE_HOME (config, .env, skills, templates)
+#   /home/vibe/.gitconfig, /home/vibe/.config/git  ro - host git config
 COPY entrypoint.sh /usr/local/bin/vibe-container-entrypoint
 RUN chmod 0755 /usr/local/bin/vibe-container-entrypoint \
- && install -d -m 0777 /data /vibe-home /home/vibe
+ && install -d -m 0777 /data /vibe-home-ro /home/vibe
 
 WORKDIR /data
 ENTRYPOINT ["/usr/local/bin/vibe-container-entrypoint"]

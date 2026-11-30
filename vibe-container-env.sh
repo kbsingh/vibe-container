@@ -13,9 +13,20 @@ VIBE_CONTAINER_IMAGE_REPO="${VIBE_CONTAINER_IMAGE_REPO:-localhost/vibe}"
 VIBE_CONTAINER_BASE_IMAGE="${VIBE_CONTAINER_BASE_IMAGE:-registry.access.redhat.com/ubi10/ubi:latest}"
 
 # Paths inside the container.
-CONTAINER_DATA_DIR="/data"                    # host data dir is mounted here (rw)
-CONTAINER_VIBE_HOME="/vibe-home"              # host $VIBE_HOME is mounted here (rw)
-CONTAINER_TPL_DIR="/vibe-home/container_tpl"  # template dir, mounted read-only
+#
+# Everything mounted from the host is READ-ONLY (ro,z) except the data dir,
+# which is the user's own working content and the container's designated
+# context. Vibe needs a writable VIBE_HOME at runtime (logs, sessions, locks,
+# history), so the host $VIBE_HOME is mounted read-only at /vibe-home-ro and
+# the entrypoint seeds the writable runtime home /data/.vibe-home from it.
+# Runtime state therefore persists with the data dir (sessions, history,
+# audit logs; --resume works) while no host file outside /data is ever
+# writable from inside the container.
+CONTAINER_DATA_DIR="/data"                        # host data dir, mounted rw (:z)
+CONTAINER_VIBE_HOME="/data/.vibe-home"            # writable runtime VIBE_HOME (persists in data dir)
+CONTAINER_VIBE_HOME_RO="/vibe-home-ro"            # host $VIBE_HOME, mounted ro (:ro,z)
+CONTAINER_TPL_DIR="/vibe-home-ro/container_tpl"   # template dir, read-only
+CONTAINER_HOME="/home/vibe"                       # container-local $HOME (git config ro,z)
 
 # Container labels. vibe.container marks our containers for vibe-container-ps;
 # vibe.data-dir records which host directory a container works on.
