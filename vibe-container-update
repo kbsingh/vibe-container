@@ -94,7 +94,7 @@ pypi_version="$(curl -fsSL https://pypi.org/pypi/mistral-vibe/json \
 # cached no-op when unchanged) and read the local digest. Comparing against
 # the label recorded at build time then detects when the base image moved.
 base_digest=""
-if ! podman "${PODMAN_EXTRA[@]}" pull -q "$VIBE_CONTAINER_BASE_IMAGE" 2>/dev/null; then
+if ! podman "${PODMAN_EXTRA[@]}" pull -q "$VIBE_CONTAINER_BASE_IMAGE" >/dev/null 2>&1; then
     echo "vibe-container-update: warning: could not pull $VIBE_CONTAINER_BASE_IMAGE; base check skipped" >&2
 else
     base_digest="$(podman image inspect --format '{{.Digest}}' "$VIBE_CONTAINER_BASE_IMAGE")"
@@ -141,7 +141,9 @@ fi
 if [[ "$PRUNE" -eq 1 ]]; then
     echo
     echo "Pruning old unused images of $VIBE_CONTAINER_IMAGE_REPO..."
-    in_use="$(podman "${PODMAN_EXTRA[@]}" ps -a --no-trunc --format '{{.ImageID}}' | sort -u)"
+    # Normalize image IDs (podman prints them with and without the sha256:
+    # prefix depending on the command) so the in-use comparison matches.
+    in_use="$(podman "${PODMAN_EXTRA[@]}" ps -a --no-trunc --format '{{.ImageID}}' | sed 's/^sha256://' | sort -u)"
     keep="${VIBE_CONTAINER_KEEP_TAGS:-1}"
     removed=0
     # Versioned tags (everything except :latest), newest first by image
@@ -156,6 +158,7 @@ if [[ "$PRUNE" -eq 1 ]]; then
     i=0
     for entry in "${versioned_tags[@]}"; do
         IFS='|' read -r _created tag image_id <<<"$entry"
+        image_id="${image_id#sha256:}"
         i=$((i + 1))
         if [[ "$i" -le "$keep" ]]; then
             continue
