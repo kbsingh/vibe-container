@@ -5,8 +5,9 @@
 #
 # Checks:
 #   1. latest mistral-vibe on PyPI vs the vibe.build-version label of <repo>:latest
-#   2. digest of the base image ($VIBE_CONTAINER_BASE_IMAGE) vs the
-#      vibe.base-digest label recorded when the current image was built
+#   2. digest of the base image ($VIBE_CONTAINER_BASE_IMAGE, resolved with a
+#      cached podman pull exactly like the build) vs the vibe.base-digest
+#      label recorded when the current image was built
 # If either moved (or --force), runs vibe-container-build, which re-tags
 # <repo>:latest only on a successful build + smoke test; extra args after
 # '--' are passed to the build script (e.g. -- --version 3.2.0).
@@ -15,8 +16,9 @@
 #              available, 2 = error.
 #   --prune    also remove old <repo>:<version>-<date> tags that no container
 #              (running or stopped) uses, plus dangling images carrying our
-#              vibe.build-version label. Never touches <repo>:latest or any
-#              image in use.
+#              vibe.build-version label. Never touches <repo>:latest, any
+#              image in use, or the newest $VIBE_CONTAINER_KEEP_TAGS (default 1)
+#              versioned tags, which serve as rollback points.
 #   --force    rebuild even when nothing changed.
 set -euo pipefail
 
@@ -42,11 +44,14 @@ usage() {
 Usage: vibe-container-update [--check] [--prune] [--force] [-- build-args...]
 
   --check    report only, never build (exit 0 = up to date, 1 = update available)
-  --prune    remove old unused $VIBE_CONTAINER_IMAGE_REPO:* tags and dangling
-             vibe build images after the update check
+  --prune    remove old unused $VIBE_CONTAINER_IMAGE_REPO:* tags (keeping the
+             newest ${VIBE_CONTAINER_KEEP_TAGS:-1} versioned tags as rollback
+             points) and dangling vibe build images
   --force    rebuild even when nothing changed
   -- ARGS    passed to vibe-container-build (e.g. -- --version 3.2.0)
   -h, --help show this help
+
+Env: VIBE_CONTAINER_KEEP_TAGS  how many old versioned tags --prune keeps (default 1)
 EOF
 }
 
@@ -89,11 +94,10 @@ pypi_version="$(curl -fsSL https://pypi.org/pypi/mistral-vibe/json \
 # cached no-op when unchanged) and read the local digest. Comparing against
 # the label recorded at build time then detects when the base image moved.
 base_digest=""
-if base_digest="$(podman "${PODMAN_EXTRA[@]}" pull -q "$VIBE_CONTAINER_BASE_IMAGE" 2>/dev/null \
-    && podman image inspect --format '{{.Digest}}' "$VIBE_CONTAINER_BASE_IMAGE")"; then
-    :
+if ! podman "${PODMAN_EXTRA[@]}" pull -q "$VIBE_CONTAINER_BASE_IMAGE" 2>/dev/null; then
+    echo "vibe-container-update: warning: could not pull $VIBE_CONTAINER_BASE_IMAGE; base check skipped" >&2
 else
-    base_digest=""
+    base_digest="$(podman image inspect --format '{{.Digest}}' "$VIBE_CONTAINER_BASE_IMAGE")"
 fi
 
 # --- decide ------------------------------------------------------------------
@@ -108,7 +112,7 @@ else
     echo "mistral-vibe: $have_version is the latest on PyPI"
 fi
 if [[ -z "$base_digest" ]]; then
-    echo "base image: could not determine remote digest of $VIBE_CONTAINER_BASE_IMAGE (check skipped)"
+    :
 elif [[ -z "$have_base_digest" ]]; then
     echo "base image: current image predates base-digest labels -> rebuild to record it"
     update_available=1
@@ -138,18 +142,33 @@ if [[ "$PRUNE" -eq 1 ]]; then
     echo
     echo "Pruning old unused images of $VIBE_CONTAINER_IMAGE_REPO..."
     in_use="$(podman "${PODMAN_EXTRA[@]}" ps -a --no-trunc --format '{{.ImageID}}' | sort -u)"
+    keep="${VIBE_CONTAINER_KEEP_TAGS:-1}"
     removed=0
-    # Old versioned tags: anything tagged on our repo except :latest, whose
-    # image ID no container (running or stopped) uses.
-    while IFS=$'\t' read -r tag image_id; do
-        [[ "$tag" == "latest" ]] && continue
-        if ! grep -qx "$image_id" <<<"$in_use"; then
-            if podman "${PODMAN_EXTRA[@]}" rmi "${VIBE_CONTAINER_IMAGE_REPO}:${tag}" 2>/dev/null; then
-                echo "  removed tag ${VIBE_CONTAINER_IMAGE_REPO}:${tag}"
-                removed=$((removed + 1))
-            fi
+    # Versioned tags (everything except :latest), newest first by image
+    # creation; keep the newest $keep as rollback points, remove the rest
+    # when no container (running or stopped) uses their image.
+    mapfile -t versioned_tags < <(podman "${PODMAN_EXTRA[@]}" images --no-trunc --format '{{.Tag}} {{.ID}}' "$VIBE_CONTAINER_IMAGE_REPO" \
+        | while IFS=' ' read -r tag image_id; do
+            [[ "$tag" == "latest" ]] && continue
+            created="$(podman image inspect --format '{{.Created}}' "${VIBE_CONTAINER_IMAGE_REPO}:${tag}" 2>/dev/null || echo '')"
+            printf '%s|%s|%s\n' "$created" "$tag" "$image_id"
+        done | sort -r)
+    i=0
+    for entry in "${versioned_tags[@]}"; do
+        IFS='|' read -r _created tag image_id <<<"$entry"
+        i=$((i + 1))
+        if [[ "$i" -le "$keep" ]]; then
+            continue
         fi
-    done < <(podman "${PODMAN_EXTRA[@]}" images --no-trunc --format '{{.Tag}}	{{.ID}}' "$VIBE_CONTAINER_IMAGE_REPO")
+        if grep -qx "$image_id" <<<"$in_use"; then
+            echo "  keeping ${VIBE_CONTAINER_IMAGE_REPO}:${tag} (image in use by a container)"
+            continue
+        fi
+        if podman "${PODMAN_EXTRA[@]}" rmi "${VIBE_CONTAINER_IMAGE_REPO}:${tag}" 2>/dev/null; then
+            echo "  removed tag ${VIBE_CONTAINER_IMAGE_REPO}:${tag}"
+            removed=$((removed + 1))
+        fi
+    done
     # Dangling images from our builds (identified by the vibe.build-version label).
     while read -r image_id; do
         [[ -z "$image_id" ]] && continue
