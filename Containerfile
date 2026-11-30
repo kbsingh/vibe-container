@@ -47,6 +47,7 @@ ENV UV_PYTHON_INSTALL_DIR=/opt/uv-python \
     UV_TOOL_BIN_DIR=/usr/local/bin \
     PATH="/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin" \
     VIBE_HOME=/data/.vibe-home \
+    CONTAINER_VIBE_HOME_RO=/vibe-home-ro \
     VIBE_CONTAINER_TPL=/vibe-home-ro/container_tpl \
     HOME=/home/vibe \
     TERM=xterm-256color
