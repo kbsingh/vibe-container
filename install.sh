@@ -30,11 +30,20 @@ TPL_DIR="${VIBE_CONTAINER_TPL_DIR:-$VIBE_HOME_HOST/container_tpl}"
 
 section "Prerequisite checks"
 
-# 1. podman present and rootless podman works.
+# 1. podman present, rootless, and actually running rootless. The whole
+# security model (userns=keep-id ownership, read-only host mounts) depends on
+# rootless operation; a rootful podman would silently break it. Override only
+# with VIBE_CONTAINER_ALLOW_ROOTFUL=1, with the warning below.
 if command -v podman >/dev/null 2>&1 && podman info >/dev/null 2>&1; then
-    pass "podman present, rootless 'podman info' works ($(podman --version))"
+    if [[ "$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" == "true" ]]; then
+        pass "podman present and rootless ($(podman --version))"
+    elif [[ "${VIBE_CONTAINER_ALLOW_ROOTFUL:-0}" == "1" ]]; then
+        warn "podman is running ROOTFUL (VIBE_CONTAINER_ALLOW_ROOTFUL=1 override); the container will run as root and host mounts lose their protection"
+    else
+        fail "podman is not running rootless (e.g. run via sudo?). Re-run as your normal user; override with VIBE_CONTAINER_ALLOW_ROOTFUL=1 if you really mean it"
+    fi
 else
-    fail "podman not usable rootless (install with: sudo dnf install podman)"
+    fail "podman not usable (install with: sudo dnf install podman)"
 fi
 
 # 2. podman version: >= 4 required (--userns=keep-id), >= 5 recommended.

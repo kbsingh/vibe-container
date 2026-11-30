@@ -86,6 +86,16 @@ VIBE_ARGS=("$@")
 
 command -v podman >/dev/null 2>&1 || die "podman not found (sudo dnf install podman)"
 
+# The isolation model (userns=keep-id ownership, ro host mounts) requires
+# rootless podman; a rootful podman would run the container as root.
+if [[ "$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" != "true" ]]; then
+    if [[ "${VIBE_CONTAINER_ALLOW_ROOTFUL:-0}" == "1" ]]; then
+        echo "vibe-container-run: WARNING: running with rootful podman (VIBE_CONTAINER_ALLOW_ROOTFUL=1); container runs as root" >&2
+    else
+        die "rootless podman required (this podman is rootful, e.g. under sudo); re-run as your normal user, or set VIBE_CONTAINER_ALLOW_ROOTFUL=1 to override"
+    fi
+fi
+
 # Image: --image > $VIBE_CONTAINER_IMAGE > <repo>:latest
 IMAGE="${IMAGE:-${VIBE_CONTAINER_IMAGE:-$VIBE_CONTAINER_IMAGE_REPO:latest}}"
 podman image exists "$IMAGE" 2>/dev/null \
