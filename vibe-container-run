@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# vibe-container-run - run one instance of the mistral-vibe container.
+#
+# Usage:
+#   vibe-container-run [--name NAME] [--image IMG] [--tpl-dir DIR] <data-dir> [vibe args...]
+#
+# The data dir is mounted at /data inside the container and vibe starts there.
+# Everything after <data-dir> is passed verbatim to the vibe CLI (the wrapper
+# only prepends --trust); vibe itself reports invalid arguments, and its exit
+# code is propagated by this script. Wrapper options must come before
+# <data-dir>; an explicit '--' before the data dir is also accepted.
+#
+# Mounts (all SELinux-labeled, rootless, --userns=keep-id):
+#   <data-dir>                        -> /data:z                    (rw)
+#   $VIBE_HOME (default ~/.vibe)      -> /vibe-home:z               (rw)
+#   $VIBE_CONTAINER_TPL_DIR           -> /vibe-home/container_tpl:ro,z
+#   ~/.gitconfig (if present)         -> /home/vibe/.gitconfig:ro
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+if [[ -f "$SCRIPT_DIR/vibe-container-env.sh" ]]; then
+    ENV_FILE="$SCRIPT_DIR/vibe-container-env.sh"
+else
+    ENV_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/vibe-container/vibe-container-env.sh"
+fi
+[[ -f "$ENV_FILE" ]] || { echo "vibe-container-run: cannot find vibe-container-env.sh; run install.sh first" >&2; exit 1; }
+# shellcheck source=vibe-container-env.sh
+source "$ENV_FILE"
+ASSET_DIR="$(vibe_container_resolve_asset_dir "$SCRIPT_DIR")"
+vibe_container_require_assets "$ASSET_DIR"
+
+NAME=""
+IMAGE=""
+TPL_DIR_OPT=""
+
+usage() {
+    cat <<EOF
+Usage: vibe-container-run [--name NAME] [--image IMG] [--tpl-dir DIR] <data-dir> [vibe args...]
+
+Wrapper options (must come before <data-dir>):
+  --name NAME     container name (default: derived from the data dir path)
+  --image IMG     image to run (default: \$VIBE_CONTAINER_IMAGE, else $VIBE_CONTAINER_IMAGE_REPO:latest)
+  --tpl-dir DIR   template dir to mount ro at $CONTAINER_TPL_DIR
+                  (default: \$VIBE_CONTAINER_TPL_DIR, else \$VIBE_HOME/container_tpl)
+  -h, --help      show this help
+
+Everything after <data-dir> is passed verbatim to the vibe CLI, e.g.:
+  vibe-container-run ~/src/myproject
+  vibe-container-run ~/src/myproject -- -c
+  vibe-container-run ~/src/myproject -- -p "summarize this repo" --auto-approve
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --name)     NAME="${2:?--name needs a value}"; shift 2 ;;
+        --name=*)   NAME="${1#*=}"; shift ;;
+        --image)    IMAGE="${2:?--image needs a value}"; shift 2 ;;
+        --image=*)  IMAGE="${1#*=}"; shift ;;
+        --tpl-dir)  TPL_DIR_OPT="${2:?--tpl-dir needs a value}"; shift 2 ;;
+        --tpl-dir=*) TPL_DIR_OPT="${1#*=}"; shift ;;
+        -h|--help)  usage; exit 0 ;;
+        --)         shift; break ;;
+        -*) echo "vibe-container-run: unknown wrapper option: $1 (wrapper options go before <data-dir>)" >&2; usage >&2; exit 2 ;;
+        *)          break ;;
+    esac
+done
+
+die() { echo "vibe-container-run: $*" >&2; exit 1; }
+
+[[ $# -ge 1 ]] || { usage >&2; exit 2; }
+DATA_DIR_RAW="$1"
+shift
+VIBE_ARGS=("$@")
+
+command -v podman >/dev/null 2>&1 || die "podman not found (sudo dnf install podman)"
+
+# Image: --image > $VIBE_CONTAINER_IMAGE > <repo>:latest
+IMAGE="${IMAGE:-${VIBE_CONTAINER_IMAGE:-$VIBE_CONTAINER_IMAGE_REPO:latest}}"
+podman image exists "$IMAGE" 2>/dev/null \
+    || die "image '$IMAGE' not found locally; build it first: vibe-container-build (or ./install.sh)"
+
+# Data dir (mounted at /data).
+[[ -d "$DATA_DIR_RAW" ]] || die "data dir '$DATA_DIR_RAW' does not exist or is not a directory"
+DATA_DIR="$(realpath -- "$DATA_DIR_RAW")"
+
+# Vibe home on the host (mounted rw at /vibe-home; vibe loads .env from there).
+VIBE_HOME_HOST="${VIBE_HOME:-$HOME/.vibe}"
+[[ -d "$VIBE_HOME_HOST" ]] || die "vibe home '$VIBE_HOME_HOST' not found; run vibe once on the host, or set VIBE_HOME"
+
+# Template dir (mounted ro under the container's vibe home).
+TPL_DIR="${TPL_DIR_OPT:-${VIBE_CONTAINER_TPL_DIR:-$VIBE_HOME_HOST/container_tpl}}"
+
+# Container name: explicit, or derived from the data dir path.
+if [[ -z "$NAME" ]]; then
+    hash="$(printf '%s' "$DATA_DIR" | sha1sum | cut -c1-8)"
+    NAME="vibe-$(basename -- "$DATA_DIR")-${hash}"
+fi
+if [[ -n "$(podman ps --filter "name=^/${NAME}$" --format '{{.Names}}')" ]]; then
+    die "a container named '$NAME' is already running; choose another with --name NAME"
+fi
+
+mounts=(-v "$DATA_DIR:$CONTAINER_DATA_DIR:z" -v "$VIBE_HOME_HOST:$CONTAINER_VIBE_HOME:z")
+[[ -f "$HOME/.gitconfig" ]] && mounts+=(-v "$HOME/.gitconfig:/home/vibe/.gitconfig:ro")
+if [[ -d "$TPL_DIR" ]]; then
+    mounts+=(-v "$TPL_DIR:$CONTAINER_TPL_DIR:ro,z")
+else
+    echo "vibe-container-run: warning: template dir '$TPL_DIR' not found, mounting nothing." >&2
+    echo "vibe-container-run: set VIBE_CONTAINER_TPL_DIR or re-run install.sh to create the default." >&2
+fi
+
+envs=(-e "VIBE_HOME=$CONTAINER_VIBE_HOME" -e "VIBE_CONTAINER_TPL=$CONTAINER_TPL_DIR" -e "TERM=${TERM:-xterm-256color}")
+# If the key is in the host environment, forward it too (vibe also reads
+# $VIBE_HOME/.env inside the container; we never read or print it here).
+[[ -n "${MISTRAL_API_KEY:-}" ]] && envs+=(-e MISTRAL_API_KEY)
+
+# Interactive TUI only when stdin is a terminal; headless (-p) runs need no -t.
+tty_args=()
+if [[ -t 0 ]]; then
+    tty_args=(-t -i)
+fi
+
+echo "Starting vibe container '$NAME'"
+echo "  image:     $IMAGE"
+echo "  data dir:  $DATA_DIR -> $CONTAINER_DATA_DIR"
+echo "  vibe home: $VIBE_HOME_HOST -> $CONTAINER_VIBE_HOME"
+[[ -d "$TPL_DIR" ]] && echo "  templates: $TPL_DIR -> $CONTAINER_TPL_DIR (ro)"
+if [[ ${#VIBE_ARGS[@]} -gt 0 ]]; then
+    echo "  vibe args: ${VIBE_ARGS[*]}"
+fi
+
+set +e
+podman run --rm --pull=never \
+    --name "$NAME" \
+    --userns=keep-id \
+    --cap-drop=ALL \
+    --label "$LABEL_MARKER" \
+    --label "$LABEL_DATA_DIR=$DATA_DIR" \
+    "${mounts[@]}" "${envs[@]}" "${tty_args[@]}" \
+    "$IMAGE" "${VIBE_ARGS[@]}"
+rc=$?
+set -e
+
+if [[ $rc -ne 0 ]]; then
+    echo "vibe-container-run: vibe exited with code $rc" >&2
+fi
+exit "$rc"
