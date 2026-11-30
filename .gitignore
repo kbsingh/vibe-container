@@ -1,3 +1,7 @@
 # editor / OS cruft
 *~
 .DS_Store
+
+# local runtime state: when this repo is used as a container data dir, vibe's
+# persistent runtime home lands in .vibe-home/ - never check it in
+.vibe-home/
