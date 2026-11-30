@@ -76,7 +76,10 @@ if [[ -z "$VERSION" ]]; then
 fi
 
 BUILD_DATE="$(date +%Y%m%d)"
-TAG="${VERSION}-${BUILD_DATE}"
+# Include the time so same-day rebuilds of the same version (base updates,
+# --force, dependency refreshes) get a fresh tag and the previous one remains
+# available as a rollback point instead of being overwritten.
+TAG="${VERSION}-$(date +%Y%m%dT%H%M%S)"
 IMAGE_VERSIONED="${VIBE_CONTAINER_IMAGE_REPO}:${TAG}"
 IMAGE_LATEST="${VIBE_CONTAINER_IMAGE_REPO}:latest"
 
