@@ -67,6 +67,7 @@ vibe-container-ps --all
 | `VIBE_CONTAINER_IMAGE_REPO` | `localhost/vibe` | Image repository for builds |
 | `VIBE_CONTAINER_BASE_IMAGE` | `registry.access.redhat.com/ubi10/ubi:latest` | Base image for builds (use an `@sha256:...` digest to pin it) |
 | `VIBE_VERSION` | latest from PyPI | Pin the mistral-vibe version at build time |
+| `VIBE_CONTAINER_KEEP_TAGS` | `1` | How many old versioned image tags `vibe-container-update --prune` keeps as rollback points |
 
 ## Templates (`~/.vibe/container_tpl`)
 
