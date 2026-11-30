@@ -43,7 +43,8 @@ usage() {
     cat <<EOF
 Usage: vibe-container-update [--check] [--prune] [--force] [-- build-args...]
 
-  --check    report only, never build (exit 0 = up to date, 1 = update available)
+  --check    report only, never build (exit 0 = up to date, 1 = update
+             available, 2 = error or check unavailable)
   --prune    remove old unused $VIBE_CONTAINER_IMAGE_REPO:* tags (keeping the
              newest ${VIBE_CONTAINER_KEEP_TAGS:-1} versioned tags as rollback
              points) and dangling vibe build images
@@ -76,12 +77,13 @@ LATEST="${VIBE_CONTAINER_IMAGE_REPO}:latest"
 # --- current local state -----------------------------------------------------
 have_version=""
 have_base_digest=""
+have_base_image=""
 if podman image exists "$LATEST" 2>/dev/null; then
     labels_json="$(podman image inspect --format '{{json .Config.Labels}}' "$LATEST")"
-    read -r have_version have_base_digest < <(printf '%s' "$labels_json" | python3 -c '
+    read -r have_version have_base_digest have_base_image < <(printf '%s' "$labels_json" | python3 -c '
 import json, sys
 labels = json.load(sys.stdin) or {}
-print(labels.get("vibe.build-version", ""), labels.get("vibe.base-digest", ""))')
+print(labels.get("vibe.build-version", ""), labels.get("vibe.base-digest", ""), labels.get("vibe.base-image", ""))')
 fi
 
 # --- latest mistral-vibe on PyPI ---------------------------------------------
@@ -90,37 +92,52 @@ pypi_version="$(curl -fsSL https://pypi.org/pypi/mistral-vibe/json \
     || { echo "vibe-container-update: could not query PyPI" >&2; exit 2; }
 
 # --- current base image digest ------------------------------------------------
-# Resolve exactly like the build does (same arch, same registry): pull (a
-# cached no-op when unchanged) and read the local digest. Comparing against
-# the label recorded at build time then detects when the base image moved.
+# Compare against the base image recorded in the image label (falls back to
+# $VIBE_CONTAINER_BASE_IMAGE for images built before the label existed).
+# Resolved exactly like the build does (same arch, same registry): pull (a
+# cached no-op when unchanged) and read the local digest.
+base_ref="${have_base_image:-$VIBE_CONTAINER_BASE_IMAGE}"
 base_digest=""
-if ! podman "${PODMAN_EXTRA[@]}" pull -q "$VIBE_CONTAINER_BASE_IMAGE" >/dev/null 2>&1; then
-    echo "vibe-container-update: warning: could not pull $VIBE_CONTAINER_BASE_IMAGE; base check skipped" >&2
-else
-    base_digest="$(podman image inspect --format '{{.Digest}}' "$VIBE_CONTAINER_BASE_IMAGE")"
+base_check_ok=0
+if podman "${PODMAN_EXTRA[@]}" pull -q "$base_ref" >/dev/null 2>&1; then
+    base_digest="$(podman image inspect --format '{{.Digest}}' "$base_ref")"
+    base_check_ok=1
 fi
 
 # --- decide ------------------------------------------------------------------
+# Version target: $VIBE_VERSION pin if set, else latest on PyPI.
 update_available=0
+if [[ -n "${VIBE_VERSION:-}" ]]; then
+    target_version="$VIBE_VERSION"
+    pin_note=" (pinned via VIBE_VERSION; PyPI has $pypi_version)"
+else
+    target_version="$pypi_version"
+    pin_note=""
+fi
 if [[ -z "$have_version" ]]; then
     echo "No local image $LATEST yet."
     update_available=1
-elif [[ "$have_version" != "$pypi_version" ]]; then
-    echo "mistral-vibe: have $have_version, latest on PyPI is $pypi_version -> update available"
+elif [[ "$have_version" != "$target_version" ]]; then
+    echo "mistral-vibe: have $have_version, target is $target_version$pin_note -> update available"
     update_available=1
 else
-    echo "mistral-vibe: $have_version is the latest on PyPI"
+    echo "mistral-vibe: $have_version is the target version$pin_note"
 fi
-if [[ -z "$base_digest" ]]; then
-    :
+if [[ "$base_check_ok" -eq 0 ]]; then
+    echo "base image: check UNAVAILABLE (could not pull $base_ref) - not counted as up to date"
+    if [[ "$CHECK" -eq 1 ]]; then
+        echo "Result: UNKNOWN (base image check failed)"
+        exit 2
+    fi
+    echo "vibe-container-update: warning: continuing without the base image check" >&2
 elif [[ -z "$have_base_digest" ]]; then
     echo "base image: current image predates base-digest labels -> rebuild to record it"
     update_available=1
 elif [[ "$have_base_digest" != "$base_digest" ]]; then
-    echo "base image: $VIBE_CONTAINER_BASE_IMAGE moved (${have_base_digest:0:19}... -> ${base_digest:0:19}...) -> update available"
+    echo "base image: $base_ref moved (${have_base_digest:0:19}... -> ${base_digest:0:19}...) -> update available"
     update_available=1
 else
-    echo "base image: $VIBE_CONTAINER_BASE_IMAGE unchanged (${base_digest:0:19}...)"
+    echo "base image: $base_ref unchanged (${base_digest:0:19}...)"
 fi
 
 if [[ "$FORCE" -eq 1 ]]; then
@@ -145,6 +162,7 @@ if [[ "$PRUNE" -eq 1 ]]; then
     # prefix depending on the command) so the in-use comparison matches.
     in_use="$(podman "${PODMAN_EXTRA[@]}" ps -a --no-trunc --format '{{.ImageID}}' | sed 's/^sha256://' | sort -u)"
     keep="${VIBE_CONTAINER_KEEP_TAGS:-1}"
+    [[ "$keep" =~ ^[0-9]+$ ]] || { echo "vibe-container-update: VIBE_CONTAINER_KEEP_TAGS must be a non-negative integer (got '$keep')" >&2; exit 2; }
     removed=0
     # Versioned tags (everything except :latest), newest first by image
     # creation; keep the newest $keep as rollback points, remove the rest
