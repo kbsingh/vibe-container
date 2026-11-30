@@ -55,8 +55,9 @@ RUN uv python install 3.14 \
 # Mount points and the entrypoint. The directories are world-writable so that
 # a rootless container started with --userns=keep-id (any host uid) can use
 # them even before volumes are mounted over.
-RUN install -d -m 0777 /data /vibe-home /home/vibe \
- && install -m 0755 entrypoint.sh /usr/local/bin/vibe-container-entrypoint
+COPY entrypoint.sh /usr/local/bin/vibe-container-entrypoint
+RUN chmod 0755 /usr/local/bin/vibe-container-entrypoint \
+ && install -d -m 0777 /data /vibe-home /home/vibe
 
 WORKDIR /data
 ENTRYPOINT ["/usr/local/bin/vibe-container-entrypoint"]
