@@ -1,7 +1,7 @@
 # vibe container templates
 
 This directory is mounted **read-only** into every vibe container at
-`/vibe-home/container_tpl`. Point `VIBE_CONTAINER_TPL_DIR` at another
+`/vibe-home-ro/container_tpl`. Point `VIBE_CONTAINER_TPL_DIR` at another
 directory on the host to use a different template set.
 
 Use it as a shelf of ready-made config snippets. Copy what you need into your
