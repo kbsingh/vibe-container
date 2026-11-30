@@ -24,6 +24,8 @@ LABEL_MARKER="vibe.container=true"
 LABEL_DATA_DIR="vibe.data-dir"
 LABEL_BUILD_VERSION="vibe.build-version"
 LABEL_BUILD_DATE="vibe.build-date"
+LABEL_BASE_IMAGE="vibe.base-image"
+LABEL_BASE_DIGEST="vibe.base-digest"
 
 # vibe_container_resolve_asset_dir SCRIPT_DIR
 # Echo the directory holding Containerfile, entrypoint.sh and this file:

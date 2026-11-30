@@ -84,12 +84,20 @@ IMAGE_LATEST="${VIBE_CONTAINER_IMAGE_REPO}:latest"
 # vibe_container_podman_extra_args); applies to build, run and ps alike.
 mapfile -t PODMAN_EXTRA < <(vibe_container_podman_extra_args)
 
+# Pull the base image (a no-op when cached) and record its digest in the image
+# labels, so vibe-container-update can detect when the base image moved.
+podman "${PODMAN_EXTRA[@]}" pull -q "$BASE_IMAGE"
+BASE_DIGEST="$(podman image inspect --format '{{.Digest}}' "$BASE_IMAGE")"
+
 build_cmd=(podman build "${PODMAN_EXTRA[@]}"
     --build-arg "BASE_IMAGE=${BASE_IMAGE}"
     --build-arg "VIBE_VERSION=${VERSION}"
     --build-arg "BUILD_DATE=${BUILD_DATE}"
+    --build-arg "BASE_DIGEST=${BASE_DIGEST}"
     --label "${LABEL_BUILD_VERSION}=${VERSION}"
     --label "${LABEL_BUILD_DATE}=${BUILD_DATE}"
+    --label "${LABEL_BASE_IMAGE}=${BASE_IMAGE}"
+    --label "${LABEL_BASE_DIGEST}=${BASE_DIGEST}"
     -t "$IMAGE_VERSIONED"
     -t "$IMAGE_LATEST"
     -f "$ASSET_DIR/Containerfile")

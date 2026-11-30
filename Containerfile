@@ -10,18 +10,22 @@
 #   BASE_IMAGE   base image (default: latest UBI10, freely pullable, no auth)
 #   VIBE_VERSION mistral-vibe version to install (default: latest from PyPI)
 #   BUILD_DATE   datestamp recorded in the image labels (set by the build script)
+#   BASE_DIGEST  digest of the pulled base image (set by the build script)
 
 ARG BASE_IMAGE=registry.access.redhat.com/ubi10/ubi:latest
 FROM ${BASE_IMAGE}
 
 ARG VIBE_VERSION=""
 ARG BUILD_DATE=""
+ARG BASE_DIGEST=""
 
 LABEL org.opencontainers.image.title="mistral-vibe" \
       org.opencontainers.image.description="Mistral Vibe CLI in a rootless, SELinux-friendly container" \
       org.opencontainers.image.licenses="Apache-2.0" \
       vibe.build-version="${VIBE_VERSION}" \
-      vibe.build-date="${BUILD_DATE}"
+      vibe.build-date="${BUILD_DATE}" \
+      vibe.base-image="${BASE_IMAGE}" \
+      vibe.base-digest="${BASE_DIGEST}"
 
 # Runtime tools: git (vibe inspects repos), CA certificates + curl (TLS and the
 # uv installer), tar/gzip (uv installer archives). Weak deps off to stay slim.
