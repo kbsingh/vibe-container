@@ -19,6 +19,15 @@ REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 # shellcheck source=vibe-container-env.sh
 source "$REPO_DIR/vibe-container-env.sh"
 
+# --scripts-only: skip the prerequisite checks and the image build; just
+# (re)install the commands and assets and refresh the template dir seed. Use
+# after 'git pull' to update the wrapper tooling without rebuilding the image.
+SCRIPTS_ONLY=0
+if [[ "${1:-}" == "--scripts-only" ]]; then
+    SCRIPTS_ONLY=1
+    shift
+fi
+
 failures=0
 section() { printf '\n== %s ==\n' "$1"; }
 pass()    { printf '  PASS  %s\n' "$1"; }
@@ -28,6 +37,9 @@ fail()    { printf '  FAIL  %s\n' "$1"; failures=$((failures + 1)); }
 VIBE_HOME_HOST="${VIBE_HOME:-$HOME/.vibe}"
 TPL_DIR="${VIBE_CONTAINER_TPL_DIR:-$VIBE_HOME_HOST/container_tpl}"
 
+if [[ "$SCRIPTS_ONLY" -eq 1 ]]; then
+    echo "install.sh: --scripts-only: skipping prerequisite checks and image build"
+else
 section "Prerequisite checks"
 
 # 1. podman present, rootless, and actually running rootless. The whole
@@ -119,6 +131,7 @@ fi
 
 section "Building the container image"
 bash "$REPO_DIR/vibe-container-build" "$@"
+fi
 
 section "Installing scripts"
 BIN_DIR="$HOME/.local/bin"

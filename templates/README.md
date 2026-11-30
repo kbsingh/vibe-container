@@ -5,12 +5,14 @@ This directory is mounted **read-only** into every vibe container at
 directory on the host to use a different template set.
 
 Use it as a shelf of ready-made config snippets. Copy what you need into your
-real vibe home (`~/.vibe`) — containers read the real files from there:
+real vibe home (`~/.vibe`) — containers read the real files from there.
+Use `cp -n` (never overwrite) and then edit, so an existing `.env` with your
+real API key or an existing git identity is not clobbered:
 
 ```sh
-cp env.example         ~/.vibe/.env          # then edit: add your MISTRAL_API_KEY
-cp config.toml.example ~/.vibe/config.toml
-cp gitconfig.example   ~/.gitconfig
+cp -n env.example         ~/.vibe/.env          # then edit: add your MISTRAL_API_KEY
+cp -n config.toml.example ~/.vibe/config.toml
+cp -n gitconfig.example   ~/.gitconfig
 ```
 
 Never put real secrets in this directory: it is visible (read-only) inside
