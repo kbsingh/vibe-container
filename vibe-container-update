@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# vibe-container-update - check for and apply updates to the vibe container image.
+#
+# Usage: vibe-container-update [--check] [--prune] [--force] [-- build-args...]
+#
+# Checks:
+#   1. latest mistral-vibe on PyPI vs the vibe.build-version label of <repo>:latest
+#   2. digest of the base image ($VIBE_CONTAINER_BASE_IMAGE) vs the
+#      vibe.base-digest label recorded when the current image was built
+# If either moved (or --force), runs vibe-container-build, which re-tags
+# <repo>:latest only on a successful build + smoke test; extra args after
+# '--' are passed to the build script (e.g. -- --version 3.2.0).
+#
+#   --check    report only, never build. Exit 0 = up to date, 1 = update
+#              available, 2 = error.
+#   --prune    also remove old <repo>:<version>-<date> tags that no container
+#              (running or stopped) uses, plus dangling images carrying our
+#              vibe.build-version label. Never touches <repo>:latest or any
+#              image in use.
+#   --force    rebuild even when nothing changed.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+if [[ -f "$SCRIPT_DIR/vibe-container-env.sh" ]]; then
+    ENV_FILE="$SCRIPT_DIR/vibe-container-env.sh"
+else
+    ENV_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/vibe-container/vibe-container-env.sh"
+fi
+[[ -f "$ENV_FILE" ]] || { echo "vibe-container-update: cannot find vibe-container-env.sh; run install.sh first" >&2; exit 2; }
+# shellcheck source=vibe-container-env.sh
+source "$ENV_FILE"
+ASSET_DIR="$(vibe_container_resolve_asset_dir "$SCRIPT_DIR")"
+vibe_container_require_assets "$ASSET_DIR"
+
+CHECK=0
+PRUNE=0
+FORCE=0
+BUILD_ARGS=()
+
+usage() {
+    cat <<EOF
+Usage: vibe-container-update [--check] [--prune] [--force] [-- build-args...]
+
+  --check    report only, never build (exit 0 = up to date, 1 = update available)
+  --prune    remove old unused $VIBE_CONTAINER_IMAGE_REPO:* tags and dangling
+             vibe build images after the update check
+  --force    rebuild even when nothing changed
+  -- ARGS    passed to vibe-container-build (e.g. -- --version 3.2.0)
+  -h, --help show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --check) CHECK=1; shift ;;
+        --prune) PRUNE=1; shift ;;
+        --force) FORCE=1; shift ;;
+        --) shift; BUILD_ARGS=("$@"); break ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "vibe-container-update: unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+for tool in podman curl python3; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "vibe-container-update: '$tool' not found" >&2; exit 2; }
+done
+mapfile -t PODMAN_EXTRA < <(vibe_container_podman_extra_args)
+
+LATEST="${VIBE_CONTAINER_IMAGE_REPO}:latest"
+
+# --- current local state -----------------------------------------------------
+have_version=""
+have_base_digest=""
+if podman image exists "$LATEST" 2>/dev/null; then
+    labels_json="$(podman image inspect --format '{{json .Config.Labels}}' "$LATEST")"
+    read -r have_version have_base_digest < <(printf '%s' "$labels_json" | python3 -c '
+import json, sys
+labels = json.load(sys.stdin) or {}
+print(labels.get("vibe.build-version", ""), labels.get("vibe.base-digest", ""))')
+fi
+
+# --- latest mistral-vibe on PyPI ---------------------------------------------
+pypi_version="$(curl -fsSL https://pypi.org/pypi/mistral-vibe/json \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])')" \
+    || { echo "vibe-container-update: could not query PyPI" >&2; exit 2; }
+
+# --- current base image digest (registry HEAD, no download) ------------------
+base_digest=""
+base_digest="$(curl -fsSI \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "https://${VIBE_CONTAINER_BASE_IMAGE%%/*}/v2/${VIBE_CONTAINER_BASE_IMAGE#*/}/manifests/${VIBE_CONTAINER_BASE_IMAGE##*:}" \
+    | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}')" || true
+
+# --- decide ------------------------------------------------------------------
+update_available=0
+if [[ -z "$have_version" ]]; then
+    echo "No local image $LATEST yet."
+    update_available=1
+elif [[ "$have_version" != "$pypi_version" ]]; then
+    echo "mistral-vibe: have $have_version, latest on PyPI is $pypi_version -> update available"
+    update_available=1
+else
+    echo "mistral-vibe: $have_version is the latest on PyPI"
+fi
+if [[ -z "$base_digest" ]]; then
+    echo "base image: could not determine remote digest of $VIBE_CONTAINER_BASE_IMAGE (check skipped)"
+elif [[ -z "$have_base_digest" ]]; then
+    echo "base image: current image predates base-digest labels -> rebuild to record it"
+    update_available=1
+elif [[ "$have_base_digest" != "$base_digest" ]]; then
+    echo "base image: $VIBE_CONTAINER_BASE_IMAGE moved (${have_base_digest:0:19}... -> ${base_digest:0:19}...) -> update available"
+    update_available=1
+else
+    echo "base image: $VIBE_CONTAINER_BASE_IMAGE unchanged (${base_digest:0:19}...)"
+fi
+
+if [[ "$FORCE" -eq 1 ]]; then
+    echo "--force given -> rebuild requested"
+    update_available=1
+fi
+
+if [[ "$CHECK" -eq 1 ]]; then
+    if [[ "$update_available" -eq 1 ]]; then
+        echo "Result: UPDATE AVAILABLE (not built, --check given)"
+        exit 1
+    fi
+    echo "Result: up to date"
+    exit 0
+fi
+
+if [[ "$update_available" -eq 1 ]]; then
+    echo "Building updated image..."
+    bash "$ASSET_DIR/vibe-container-build" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"}
+else
+    echo "Already up to date; nothing to build."
+fi
+
+# --- optional cleanup ----------------------------------------------------------
+if [[ "$PRUNE" -eq 1 ]]; then
+    echo
+    echo "Pruning old unused images of $VIBE_CONTAINER_IMAGE_REPO..."
+    in_use="$(podman "${PODMAN_EXTRA[@]}" ps -a --no-trunc --format '{{.ImageID}}' | sort -u)"
+    removed=0
+    # Old versioned tags: anything tagged on our repo except :latest, whose
+    # image ID no container (running or stopped) uses.
+    while IFS=$'\t' read -r tag image_id; do
+        [[ "$tag" == "latest" ]] && continue
+        if ! grep -qx "$image_id" <<<"$in_use"; then
+            if podman "${PODMAN_EXTRA[@]}" rmi "${VIBE_CONTAINER_IMAGE_REPO}:${tag}" 2>/dev/null; then
+                echo "  removed tag ${VIBE_CONTAINER_IMAGE_REPO}:${tag}"
+                removed=$((removed + 1))
+            fi
+        fi
+    done < <(podman "${PODMAN_EXTRA[@]}" images --no-trunc --format '{{.Tag}}	{{.ID}}' "$VIBE_CONTAINER_IMAGE_REPO")
+    # Dangling images from our builds (identified by the vibe.build-version label).
+    while read -r image_id; do
+        [[ -z "$image_id" ]] && continue
+        if podman image inspect --format '{{index .Config.Labels "vibe.build-version"}}' "$image_id" 2>/dev/null | grep -q .; then
+            if podman "${PODMAN_EXTRA[@]}" rmi "$image_id" 2>/dev/null; then
+                echo "  removed dangling vibe build image ${image_id:0:12}"
+                removed=$((removed + 1))
+            fi
+        fi
+    done < <(podman "${PODMAN_EXTRA[@]}" images --filter dangling=true --no-trunc --format '{{.ID}}')
+    [[ "$removed" -eq 0 ]] && echo "  nothing to remove"
+fi

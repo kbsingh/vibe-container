@@ -117,8 +117,8 @@ SHARE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/vibe-container"
 mkdir -p "$BIN_DIR" "$SHARE_DIR"
 install -m 0644 "$REPO_DIR/vibe-container-env.sh" "$REPO_DIR/Containerfile" "$SHARE_DIR/"
 install -m 0755 "$REPO_DIR/entrypoint.sh" "$SHARE_DIR/"
-install -m 0755 "$REPO_DIR/vibe-container-build" "$REPO_DIR/vibe-container-run" "$REPO_DIR/vibe-container-ps" "$BIN_DIR/"
-pass "commands installed to $BIN_DIR (vibe-container-build, vibe-container-run, vibe-container-ps)"
+install -m 0755 "$REPO_DIR/vibe-container-build" "$REPO_DIR/vibe-container-run" "$REPO_DIR/vibe-container-ps" "$REPO_DIR/vibe-container-update" "$BIN_DIR/"
+pass "commands installed to $BIN_DIR (vibe-container-build, vibe-container-run, vibe-container-ps, vibe-container-update)"
 pass "assets installed to $SHARE_DIR"
 case ":$PATH:" in
     *":$BIN_DIR:"*) pass "$BIN_DIR is in PATH" ;;
@@ -155,7 +155,11 @@ Done. Next steps:
 4. List running vibe containers:
        vibe-container-ps            # add --all to include stopped ones
 
-5. Rebuild the image (e.g. after a new mistral-vibe release):
+5. Update the image (new mistral-vibe release or new UBI base):
+       vibe-container-update --check   # report only (exit 1 = update available)
+       vibe-container-update            # rebuild if needed, moves :latest
+       vibe-container-update --prune    # also remove old unused image tags
+   Or force a rebuild directly:
        vibe-container-build         # tags $VIBE_CONTAINER_IMAGE_REPO:<version>-<date> + :latest
 
 Environment variables:
