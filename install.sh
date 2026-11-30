@@ -163,8 +163,9 @@ Done. Next steps:
        vibe-container-build         # tags $VIBE_CONTAINER_IMAGE_REPO:<version>-<date> + :latest
 
 Environment variables:
-  VIBE_HOME                 host vibe home, mounted rw at /vibe-home (default ~/.vibe)
-  VIBE_CONTAINER_TPL_DIR    template dir, mounted ro at /vibe-home/container_tpl
+  VIBE_HOME                 host vibe home, mounted ro at /vibe-home-ro; runtime state
+                            persists in <data-dir>/.vibe-home (default ~/.vibe)
+  VIBE_CONTAINER_TPL_DIR    template dir, mounted ro at /vibe-home-ro/container_tpl
                             (default \$VIBE_HOME/container_tpl)
   VIBE_CONTAINER_IMAGE      image vibe-container-run uses (default $VIBE_CONTAINER_IMAGE_REPO:latest)
   VIBE_CONTAINER_IMAGE_REPO image repository (default $VIBE_CONTAINER_IMAGE_REPO)
