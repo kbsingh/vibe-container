@@ -44,7 +44,7 @@ if [[ -z "$(podman "${PODMAN_EXTRA[@]}" ps "${ps_args[@]}" --format '{{.Names}}'
 fi
 
 podman "${PODMAN_EXTRA[@]}" ps "${ps_args[@]}" --format \
-    "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Label \"$LABEL_BUILD_VERSION\"}}\t{{.Label \"$LABEL_DATA_DIR\"}}"
+    "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{index .Labels \"$LABEL_BUILD_VERSION\"}}\t{{index .Labels \"$LABEL_DATA_DIR\"}}"
 
 # Last activity: newest session recorded under the shared vibe home whose cwd
 # was /data (i.e. a session run inside a vibe container).
