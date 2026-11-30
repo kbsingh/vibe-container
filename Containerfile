@@ -34,10 +34,25 @@ RUN dnf install -y --setopt=install_weak_deps=0 \
     && dnf clean all \
     && rm -rf /var/cache/dnf
 
-# uv, straight from the official installer; it selects the binary matching the
-# build architecture (x86_64 or aarch64).
-ENV UV_INSTALL_DIR=/usr/local/bin
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh -s -- --no-modify-path
+# uv, pinned by version and per-architecture sha256 (supply-chain hygiene:
+# never run an unpinned install script). Checksums from the GitHub release
+# assets of UV_VERSION.
+ARG UV_VERSION=0.13.10
+ARG UV_SHA256_AMD64=bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+ARG UV_SHA256_ARM64=14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2
+RUN set -eux; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+        x86_64)  sha="$UV_SHA256_AMD64"; tgt="uv-x86_64-unknown-linux-gnu" ;; \
+        aarch64) sha="$UV_SHA256_ARM64"; tgt="uv-aarch64-unknown-linux-gnu" ;; \
+        *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${tgt}.tar.gz" -o /tmp/uv.tar.gz; \
+    echo "${sha}  /tmp/uv.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/uv.tar.gz -C /tmp; \
+    install -m 0755 "/tmp/${tgt}/uv" /usr/local/bin/uv; \
+    rm -rf /tmp/uv.tar.gz "/tmp/${tgt}"; \
+    uv --version
 
 # Python 3.14 (uv-managed standalone, GIL-enabled build) plus the vibe CLI.
 # mistral-vibe needs a GIL-enabled Python >= 3.12; 3.14 is the recommended one.

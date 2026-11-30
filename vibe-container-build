@@ -87,12 +87,39 @@ IMAGE_LATEST="${VIBE_CONTAINER_IMAGE_REPO}:latest"
 # vibe_container_podman_extra_args); applies to build, run and ps alike.
 mapfile -t PODMAN_EXTRA < <(vibe_container_podman_extra_args)
 
-# Pull the base image (a no-op when cached) and record its digest in the image
-# labels, so vibe-container-update can detect when the base image moved.
+# Resolve the base image to an immutable digest and build FROM that digest
+# (supply-chain hygiene: never build FROM a mutable tag). For native builds
+# the pulled image's digest is the platform manifest digest; for --platform
+# cross builds, select the matching manifest from the index.
 pull_args=("${PODMAN_EXTRA[@]}" pull -q)
 [[ -n "$PLATFORM" ]] && pull_args+=(--platform "$PLATFORM")
 podman "${pull_args[@]}" "$BASE_IMAGE"
-BASE_DIGEST="$(podman image inspect --format '{{.Digest}}' "$BASE_IMAGE")"
+if [[ -n "$PLATFORM" ]]; then
+    want_arch="${PLATFORM#linux/}"; want_arch="${want_arch%%/*}"   # e.g. arm64
+    BASE_DIGEST="$(podman manifest inspect "$BASE_IMAGE" | python3 -c '
+import json, sys
+want = sys.argv[1]
+idx = json.load(sys.stdin)
+for m in idx.get("manifests", []):
+    p = m.get("platform", {})
+    if p.get("architecture") == want and p.get("os") == "linux":
+        print(m["digest"])
+        break
+else:
+    sys.exit(1)
+' "$want_arch")" || { echo "vibe-container-build: no $PLATFORM manifest found in $BASE_IMAGE" >&2; exit 1; }
+else
+    BASE_DIGEST="$(podman image inspect --format '{{.Digest}}' "$BASE_IMAGE")"
+fi
+# repo part without tag/digest, then pin by digest
+if [[ "$BASE_IMAGE" == *@* ]]; then
+    BASE_REPO="${BASE_IMAGE%%@*}"
+elif [[ "$BASE_IMAGE" == */*:* ]]; then
+    BASE_REPO="${BASE_IMAGE%:*}"
+else
+    BASE_REPO="$BASE_IMAGE"
+fi
+BASE_REF="${BASE_REPO}@${BASE_DIGEST}"
 
 # Build to a TEMPORARY tag first. Only an image that passes the smoke test
 # gets the real tags, so a failed build/test never moves :latest (which keeps
@@ -100,7 +127,7 @@ BASE_DIGEST="$(podman image inspect --format '{{.Digest}}' "$BASE_IMAGE")"
 IMAGE_TEMP="${VIBE_CONTAINER_IMAGE_REPO}:building-${BUILD_DATE}-$$"
 
 build_cmd=(podman build "${PODMAN_EXTRA[@]}"
-    --build-arg "BASE_IMAGE=${BASE_IMAGE}"
+    --build-arg "BASE_IMAGE=${BASE_REF}"
     --build-arg "VIBE_VERSION=${VERSION}"
     --build-arg "BUILD_DATE=${BUILD_DATE}"
     --build-arg "BASE_DIGEST=${BASE_DIGEST}"
