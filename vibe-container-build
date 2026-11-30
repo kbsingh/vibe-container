@@ -86,8 +86,15 @@ mapfile -t PODMAN_EXTRA < <(vibe_container_podman_extra_args)
 
 # Pull the base image (a no-op when cached) and record its digest in the image
 # labels, so vibe-container-update can detect when the base image moved.
-podman "${PODMAN_EXTRA[@]}" pull -q "$BASE_IMAGE"
+pull_args=("${PODMAN_EXTRA[@]}" pull -q)
+[[ -n "$PLATFORM" ]] && pull_args+=(--platform "$PLATFORM")
+podman "${pull_args[@]}" "$BASE_IMAGE"
 BASE_DIGEST="$(podman image inspect --format '{{.Digest}}' "$BASE_IMAGE")"
+
+# Build to a TEMPORARY tag first. Only an image that passes the smoke test
+# gets the real tags, so a failed build/test never moves :latest (which keeps
+# pointing at the previous good build).
+IMAGE_TEMP="${VIBE_CONTAINER_IMAGE_REPO}:building-${BUILD_DATE}-$$"
 
 build_cmd=(podman build "${PODMAN_EXTRA[@]}"
     --build-arg "BASE_IMAGE=${BASE_IMAGE}"
@@ -98,21 +105,41 @@ build_cmd=(podman build "${PODMAN_EXTRA[@]}"
     --label "${LABEL_BUILD_DATE}=${BUILD_DATE}"
     --label "${LABEL_BASE_IMAGE}=${BASE_IMAGE}"
     --label "${LABEL_BASE_DIGEST}=${BASE_DIGEST}"
-    -t "$IMAGE_VERSIONED"
-    -t "$IMAGE_LATEST"
+    -t "$IMAGE_TEMP"
     -f "$ASSET_DIR/Containerfile")
 [[ -n "$PLATFORM" ]] && build_cmd+=(--platform "$PLATFORM")
 [[ -n "$NOCACHE" ]] && build_cmd+=(--no-cache)
 build_cmd+=("$ASSET_DIR")
 
-echo "Building ${IMAGE_VERSIONED}"
+echo "Building ${IMAGE_VERSIONED} (staging tag ${IMAGE_TEMP})"
 echo "  base image : ${BASE_IMAGE}${PLATFORM:+  platform: $PLATFORM}"
 echo "  vibe       : mistral-vibe==${VERSION}"
 "${build_cmd[@]}"
 
+# Smoke test with the same runtime shape as vibe-container-run, asserting the
+# reported version matches the requested one.
 echo
-echo "Smoke test: running 'vibe --version' inside the container..."
-podman run --rm --pull=never "$IMAGE_LATEST" --version
+echo "Smoke test: 'vibe --version' inside the new image..."
+smoke_cmd=(podman run --rm --pull=never --userns=keep-id "${PODMAN_EXTRA[@]}")
+[[ -n "$PLATFORM" ]] && smoke_cmd+=(--platform "$PLATFORM")
+smoke_cmd+=("$IMAGE_TEMP" --version)
+if ! smoke_out="$("${smoke_cmd[@]}" 2>&1)"; then
+    echo "vibe-container-build: smoke test FAILED:" >&2
+    echo "$smoke_out" >&2
+    podman "${PODMAN_EXTRA[@]}" rmi "$IMAGE_TEMP" >/dev/null 2>&1 || true
+    exit 1
+fi
+echo "$smoke_out"
+if [[ "$smoke_out" != "vibe ${VERSION}" ]]; then
+    echo "vibe-container-build: smoke test reported '$smoke_out', expected 'vibe ${VERSION}'" >&2
+    podman "${PODMAN_EXTRA[@]}" rmi "$IMAGE_TEMP" >/dev/null 2>&1 || true
+    exit 1
+fi
+
+# Smoke test passed: apply the real tags now.
+podman tag "$IMAGE_TEMP" "$IMAGE_VERSIONED"
+podman tag "$IMAGE_TEMP" "$IMAGE_LATEST"
+podman "${PODMAN_EXTRA[@]}" rmi "$IMAGE_TEMP" >/dev/null 2>&1 || true
 
 echo
 echo "Built:"
