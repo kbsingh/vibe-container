@@ -136,8 +136,6 @@ What that means day to day:
   not match container paths.
 - `VIBE_CONTAINER_TPL` inside the container is wrapper metadata (the read-only
   template path), not a vibe CLI feature.
-- Reviews: `docs/agentic-review.md` records the external review this
-  hardening round addressed.
 
 ## ToDo
 
