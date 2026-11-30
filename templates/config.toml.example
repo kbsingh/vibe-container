@@ -1,0 +1,16 @@
+# Example Mistral Vibe configuration.
+# Copy to ~/.vibe/config.toml and adjust:
+#   cp config.toml.example ~/.vibe/config.toml
+
+# In containers the image is rebuilt rather than self-updated, and telemetry
+# is off by default in this example.
+enable_telemetry = false
+enable_update_checks = false
+
+theme = "mistral-dark"
+
+# Pin a model, e.g.:
+# active_model = "mistral-medium-3.5"
+
+# Programmatic/headless runs in a container often want auto-approve, e.g.:
+# default_approval_policy = "auto-approve"

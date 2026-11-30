@@ -1,0 +1,11 @@
+# Example vibe hooks file. Copy to ~/.vibe/hooks.toml to activate:
+#   cp hooks.toml.example ~/.vibe/hooks.toml
+#
+# See https://docs.mistral.ai/vibe/code/ for hook types and payloads.
+# Everything below is commented out, so copying this file is safe.
+#
+# [[hooks]]
+# name = "notify-done"
+# type = "notification"
+# match = "turn_completed"
+# command = "notify-send 'vibe' 'turn finished'"

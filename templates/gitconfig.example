@@ -1,0 +1,12 @@
+# Example git configuration, used by vibe inside the container.
+# Copy to ~/.gitconfig on the host:
+#   cp gitconfig.example ~/.gitconfig
+[user]
+	name = Your Name
+	email = you@example.com
+[init]
+	defaultBranch = main
+[pull]
+	rebase = true
+[core]
+	autocrlf = false
