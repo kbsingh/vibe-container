@@ -84,12 +84,17 @@ pypi_version="$(curl -fsSL https://pypi.org/pypi/mistral-vibe/json \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])')" \
     || { echo "vibe-container-update: could not query PyPI" >&2; exit 2; }
 
-# --- current base image digest (registry HEAD, no download) ------------------
+# --- current base image digest ------------------------------------------------
+# Resolve exactly like the build does (same arch, same registry): pull (a
+# cached no-op when unchanged) and read the local digest. Comparing against
+# the label recorded at build time then detects when the base image moved.
 base_digest=""
-base_digest="$(curl -fsSI \
-    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
-    "https://${VIBE_CONTAINER_BASE_IMAGE%%/*}/v2/${VIBE_CONTAINER_BASE_IMAGE#*/}/manifests/${VIBE_CONTAINER_BASE_IMAGE##*:}" \
-    | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}')" || true
+if base_digest="$(podman "${PODMAN_EXTRA[@]}" pull -q "$VIBE_CONTAINER_BASE_IMAGE" 2>/dev/null \
+    && podman image inspect --format '{{.Digest}}' "$VIBE_CONTAINER_BASE_IMAGE")"; then
+    :
+else
+    base_digest=""
+fi
 
 # --- decide ------------------------------------------------------------------
 update_available=0
@@ -119,18 +124,11 @@ if [[ "$FORCE" -eq 1 ]]; then
     update_available=1
 fi
 
-if [[ "$CHECK" -eq 1 ]]; then
-    if [[ "$update_available" -eq 1 ]]; then
-        echo "Result: UPDATE AVAILABLE (not built, --check given)"
-        exit 1
-    fi
-    echo "Result: up to date"
-    exit 0
-fi
-
-if [[ "$update_available" -eq 1 ]]; then
+if [[ "$update_available" -eq 1 && "$CHECK" -eq 0 ]]; then
     echo "Building updated image..."
     bash "$ASSET_DIR/vibe-container-build" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"}
+elif [[ "$update_available" -eq 1 ]]; then
+    echo "UPDATE AVAILABLE (not built, --check given)"
 else
     echo "Already up to date; nothing to build."
 fi
@@ -163,4 +161,14 @@ if [[ "$PRUNE" -eq 1 ]]; then
         fi
     done < <(podman "${PODMAN_EXTRA[@]}" images --filter dangling=true --no-trunc --format '{{.ID}}')
     [[ "$removed" -eq 0 ]] && echo "  nothing to remove"
+fi
+
+# --- check-mode exit codes ------------------------------------------------------
+if [[ "$CHECK" -eq 1 ]]; then
+    if [[ "$update_available" -eq 1 ]]; then
+        echo "Result: UPDATE AVAILABLE"
+        exit 1
+    fi
+    echo "Result: up to date"
+    exit 0
 fi
