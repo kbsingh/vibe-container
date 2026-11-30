@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# vibe-container-build - build the mistral-vibe container image locally.
+#
+# Usage: vibe-container-build [--version VER] [--base-image IMG] [--platform P] [--no-cache]
+#
+# The mistral-vibe version is resolved as: --version flag > $VIBE_VERSION >
+# latest from PyPI. The image is tagged twice:
+#   <repo>:<version>-<yyyymmdd>   exact build, human-readable
+#   <repo>:latest                 moving pointer to the newest build (the
+#                                 default used by vibe-container-run)
+# A smoke test (vibe --version inside the container) runs at the end.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+if [[ -f "$SCRIPT_DIR/vibe-container-env.sh" ]]; then
+    ENV_FILE="$SCRIPT_DIR/vibe-container-env.sh"
+else
+    ENV_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/vibe-container/vibe-container-env.sh"
+fi
+[[ -f "$ENV_FILE" ]] || { echo "vibe-container-build: cannot find vibe-container-env.sh (looked next to $SCRIPT_DIR and in ${XDG_DATA_HOME:-$HOME/.local/share}/vibe-container); run install.sh first" >&2; exit 1; }
+# shellcheck source=vibe-container-env.sh
+source "$ENV_FILE"
+ASSET_DIR="$(vibe_container_resolve_asset_dir "$SCRIPT_DIR")"
+vibe_container_require_assets "$ASSET_DIR"
+
+VERSION=""
+BASE_IMAGE="$VIBE_CONTAINER_BASE_IMAGE"
+PLATFORM=""
+NOCACHE=""
+
+usage() {
+    cat <<EOF
+Usage: vibe-container-build [options]
+
+Options:
+  --version VER     mistral-vibe version to install (default: \$VIBE_VERSION, else latest from PyPI)
+  --base-image IMG  base image (default: $VIBE_CONTAINER_BASE_IMAGE)
+  --platform P      e.g. linux/amd64 or linux/arm64 (default: native arch)
+  --no-cache        build without the podman cache
+  -h, --help        show this help
+
+Tags produced: $VIBE_CONTAINER_IMAGE_REPO:<version>-<yyyymmdd> and $VIBE_CONTAINER_IMAGE_REPO:latest
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --version)      VERSION="${2:?--version needs a value}"; shift 2 ;;
+        --version=*)    VERSION="${1#*=}"; shift ;;
+        --base-image)   BASE_IMAGE="${2:?--base-image needs a value}"; shift 2 ;;
+        --base-image=*) BASE_IMAGE="${1#*=}"; shift ;;
+        --platform)     PLATFORM="${2:?--platform needs a value}"; shift 2 ;;
+        --platform=*)   PLATFORM="${1#*=}"; shift ;;
+        --no-cache)     NOCACHE=1; shift ;;
+        -h|--help)      usage; exit 0 ;;
+        *) echo "vibe-container-build: unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+command -v podman >/dev/null 2>&1 || { echo "vibe-container-build: podman not found (sudo dnf install podman)" >&2; exit 1; }
+command -v curl >/dev/null 2>&1 || { echo "vibe-container-build: curl not found" >&2; exit 1; }
+command -v python3 >/dev/null 2>&1 || { echo "vibe-container-build: python3 not found (needed to query PyPI)" >&2; exit 1; }
+
+# Resolve the mistral-vibe version: flag > $VIBE_VERSION > latest on PyPI.
+if [[ -z "$VERSION" ]]; then
+    VERSION="${VIBE_VERSION:-}"
+fi
+if [[ -z "$VERSION" ]]; then
+    echo "Resolving latest mistral-vibe version from PyPI..."
+    if ! VERSION="$(curl -fsSL https://pypi.org/pypi/mistral-vibe/json \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])')"; then
+        echo "vibe-container-build: could not query PyPI for the latest mistral-vibe version." >&2
+        echo "Check network access to pypi.org, or pass --version explicitly." >&2
+        exit 1
+    fi
+fi
+
+BUILD_DATE="$(date +%Y%m%d)"
+TAG="${VERSION}-${BUILD_DATE}"
+IMAGE_VERSIONED="${VIBE_CONTAINER_IMAGE_REPO}:${TAG}"
+IMAGE_LATEST="${VIBE_CONTAINER_IMAGE_REPO}:latest"
+
+build_cmd=(podman build
+    --build-arg "BASE_IMAGE=${BASE_IMAGE}"
+    --build-arg "VIBE_VERSION=${VERSION}"
+    --build-arg "BUILD_DATE=${BUILD_DATE}"
+    --label "${LABEL_BUILD_VERSION}=${VERSION}"
+    --label "${LABEL_BUILD_DATE}=${BUILD_DATE}"
+    -t "$IMAGE_VERSIONED"
+    -t "$IMAGE_LATEST"
+    -f "$ASSET_DIR/Containerfile")
+[[ -n "$PLATFORM" ]] && build_cmd+=(--platform "$PLATFORM")
+[[ -n "$NOCACHE" ]] && build_cmd+=(--no-cache)
+build_cmd+=("$ASSET_DIR")
+
+echo "Building ${IMAGE_VERSIONED}"
+echo "  base image : ${BASE_IMAGE}${PLATFORM:+  platform: $PLATFORM}"
+echo "  vibe       : mistral-vibe==${VERSION}"
+"${build_cmd[@]}"
+
+echo
+echo "Smoke test: running 'vibe --version' inside the container..."
+podman run --rm --pull=never "$IMAGE_LATEST" --version
+
+echo
+echo "Built:"
+echo "  ${IMAGE_VERSIONED}"
+echo "  ${IMAGE_LATEST}   (moving pointer; default for vibe-container-run)"
+echo
+echo "Run an instance with: vibe-container-run <data-dir>"
