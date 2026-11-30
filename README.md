@@ -117,7 +117,7 @@ What that means day to day:
 
 - `VIBE_CONTAINER_EXTRA_MOUNTS`: env var for additional host files/dirs to
   mount read-only into containers, e.g.
-  `VIBE_CONTAINER_EXTRA_MOUNTS="~/.git-credentials:/home/vibe/.git-credentials:ro,z ~/.ssh:/home/vibe/.ssh:ro,z"`
+  `VIBE_CONTAINER_EXTRA_MOUNTS="~/.git-credentials:/home/vibe/.git-credentials:ro,z,~/.ssh:/home/vibe/.ssh:ro,z"`
   (format: comma-separated `host-path:container-path:options`). Not yet
   implemented — add in `vibe-container-run` where the mounts array is built.
 - To update vibe, see "Updating and upgrading" below (usually
