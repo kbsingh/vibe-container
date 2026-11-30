@@ -48,3 +48,16 @@ vibe_container_require_assets() {
         exit 1
     fi
 }
+
+# vibe_container_podman_extra_args - print extra arguments for podman on this
+# host, one per line. Rootless podman on a host without a systemd user session
+# (no lingering) warns - and for 'podman build', fails inside crun with an
+# sd-bus "Access denied" error - when the systemd cgroup manager is selected,
+# so pass --cgroup-manager=cgroupfs explicitly. Usage:
+#   mapfile -t PODMAN_EXTRA < <(vibe_container_podman_extra_args)
+#   podman "${PODMAN_EXTRA[@]}" run ...
+vibe_container_podman_extra_args() {
+    if [[ "$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" == "true" ]]; then
+        printf '%s\n' --cgroup-manager=cgroupfs
+    fi
+}

@@ -20,10 +20,11 @@ fi
 # shellcheck source=vibe-container-env.sh
 source "$ENV_FILE"
 
+show_all=0
 ps_args=(--filter "label=$LABEL_MARKER")
 case "${1:-}" in
     "") ;;
-    --all|-a) ps_args+=(-a) ;;
+    --all|-a) show_all=1; ps_args+=(-a) ;;
     -h|--help)
         echo "Usage: vibe-container-ps [--all]"
         exit 0 ;;
@@ -31,9 +32,10 @@ case "${1:-}" in
 esac
 
 command -v podman >/dev/null 2>&1 || { echo "vibe-container-ps: podman not found (sudo dnf install podman)" >&2; exit 1; }
+mapfile -t PODMAN_EXTRA < <(vibe_container_podman_extra_args)
 
-if [[ -z "$(podman ps "${ps_args[@]}" --format '{{.Names}}')" ]]; then
-    if [[ ${#ps_args[@]} -gt 1 ]]; then
+if [[ -z "$(podman "${PODMAN_EXTRA[@]}" ps "${ps_args[@]}" --format '{{.Names}}')" ]]; then
+    if [[ "$show_all" -eq 1 ]]; then
         echo "No vibe containers found (including stopped ones)."
     else
         echo "No vibe containers running. Start one with: vibe-container-run <data-dir>"
@@ -41,7 +43,7 @@ if [[ -z "$(podman ps "${ps_args[@]}" --format '{{.Names}}')" ]]; then
     exit 0
 fi
 
-podman ps "${ps_args[@]}" --format \
+podman "${PODMAN_EXTRA[@]}" ps "${ps_args[@]}" --format \
     "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Label \"$LABEL_BUILD_VERSION\"}}\t{{.Label \"$LABEL_DATA_DIR\"}}"
 
 # Last activity: newest session recorded under the shared vibe home whose cwd

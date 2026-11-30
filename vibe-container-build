@@ -80,15 +80,11 @@ TAG="${VERSION}-${BUILD_DATE}"
 IMAGE_VERSIONED="${VIBE_CONTAINER_IMAGE_REPO}:${TAG}"
 IMAGE_LATEST="${VIBE_CONTAINER_IMAGE_REPO}:latest"
 
-# Rootless builds on a host without a systemd user session fail inside crun
-# with an sd-bus "Access denied" error when the systemd cgroup manager is
-# used; cgroupfs avoids that. Pass it explicitly whenever we are rootless.
-cgroup_args=()
-if [[ "$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)" == "true" ]]; then
-    cgroup_args=(--cgroup-manager=cgroupfs)
-fi
+# Rootless on a host without a systemd user session needs cgroupfs (see
+# vibe_container_podman_extra_args); applies to build, run and ps alike.
+mapfile -t PODMAN_EXTRA < <(vibe_container_podman_extra_args)
 
-build_cmd=(podman build "${cgroup_args[@]}"
+build_cmd=(podman build "${PODMAN_EXTRA[@]}"
     --build-arg "BASE_IMAGE=${BASE_IMAGE}"
     --build-arg "VIBE_VERSION=${VERSION}"
     --build-arg "BUILD_DATE=${BUILD_DATE}"

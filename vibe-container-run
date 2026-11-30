@@ -71,6 +71,12 @@ die() { echo "vibe-container-run: $*" >&2; exit 1; }
 [[ $# -ge 1 ]] || { usage >&2; exit 2; }
 DATA_DIR_RAW="$1"
 shift
+# A single '--' right after the data dir is a separator, not a vibe arg:
+# strip it so both '... <dir> -p x' and '... <dir> -- -p x' work. Anything
+# else after the data dir goes to vibe verbatim.
+if [[ "${1:-}" == "--" ]]; then
+    shift
+fi
 VIBE_ARGS=("$@")
 
 command -v podman >/dev/null 2>&1 || die "podman not found (sudo dnf install podman)"
@@ -129,8 +135,10 @@ if [[ ${#VIBE_ARGS[@]} -gt 0 ]]; then
     echo "  vibe args: ${VIBE_ARGS[*]}"
 fi
 
+mapfile -t PODMAN_EXTRA < <(vibe_container_podman_extra_args)
+
 set +e
-podman run --rm --pull=never \
+podman "${PODMAN_EXTRA[@]}" run --rm --pull=never \
     --name "$NAME" \
     --userns=keep-id \
     --cap-drop=ALL \
