@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Fake podman for tests. Logs every invocation to $FAKE_PODMAN_LOG and answers
+# from canned env vars:
+#   FAKE_ROOTLESS=true|false    podman info --format '{{.Host.Security.Rootless}}'
+#   FAKE_IMAGE_EXISTS=0|1       podman image exists
+#   FAKE_LABELS_JSON='{...}'    podman image inspect --format '{{json .Config.Labels}}'
+#   FAKE_DIGEST=sha256:...      podman image inspect --format '{{.Digest}}'
+#   FAKE_CONTAINER_EXISTS=0|1   podman container exists
+#   FAKE_STATE_STATUS=...       container inspect {{.State.Status}}
+#   FAKE_CTR_LABELS='{...}'     container inspect Config.Labels (vibe.container / vibe.data-dir)
+#   FAKE_PS_JSON='[...]'        podman ps --format json
+#   FAKE_PS_NAMES='...'         podman ps --format '{{.Names}}'
+#   FAKE_RUN_RC=0               podman run exit code
+set -u
+EMPTY_JSON='{}'
+EMPTY_ARR='[]'
+log="${FAKE_PODMAN_LOG:-/dev/null}"
+printf 'podman %s\n' "$*" >>"$log"
+# skip leading global options (e.g. --cgroup-manager=cgroupfs)
+while [[ $# -gt 0 && "$1" == -* ]]; do shift; done
+cmd="${1:-}"
+[[ $# -gt 0 ]] && shift
+
+case "$cmd" in
+    info)
+        if printf '%s' "$*" | grep -q 'Rootless'; then
+            echo "${FAKE_ROOTLESS:-true}"
+        else
+            echo '{}'
+        fi
+        ;;
+    image)
+        case "${1:-}" in
+            exists)
+                [[ "${FAKE_IMAGE_EXISTS:-0}" == "1" ]] && exit 0 || exit 1
+                ;;
+            inspect)
+                if printf '%s' "$*" | grep -q 'Config.Labels'; then
+                    echo "${FAKE_LABELS_JSON:-$EMPTY_JSON}"
+                else
+                    echo "${FAKE_DIGEST:-sha256:fake}"
+                fi
+                ;;
+        esac
+        ;;
+    container)
+        case "${1:-}" in
+            exists)
+                [[ "${FAKE_CONTAINER_EXISTS:-0}" == "1" ]] && exit 0 || exit 1
+                ;;
+            inspect)
+                if printf '%s' "$*" | grep -q 'State.Status'; then
+                    echo "${FAKE_STATE_STATUS:-exited}"
+                elif printf '%s' "$*" | grep -q 'vibe.data-dir'; then
+                    FAKE_CTR_LABELS="${FAKE_CTR_LABELS:-$EMPTY_JSON}" python3 -c 'import json,os; print(json.loads(os.environ["FAKE_CTR_LABELS"]).get("vibe.data-dir",""))'
+                elif printf '%s' "$*" | grep -q 'vibe.container'; then
+                    FAKE_CTR_LABELS="${FAKE_CTR_LABELS:-$EMPTY_JSON}" python3 -c 'import json,os; print(json.loads(os.environ["FAKE_CTR_LABELS"]).get("vibe.container",""))'
+                fi
+                ;;
+        esac
+        ;;
+    ps)
+        if printf '%s' "$*" | grep -q 'json'; then
+            echo "${FAKE_PS_JSON:-$EMPTY_ARR}"
+        else
+            echo "${FAKE_PS_NAMES:-}"
+        fi
+        ;;
+    run)
+        echo "FAKE-VIBE $*"
+        exit "${FAKE_RUN_RC:-0}"
+        ;;
+    build) echo "FAKE-BUILD $*" ;;
+    tag|rmi|rm|pull|stop|start|images) ;;
+    manifest) echo '{}' ;;
+esac
+exit 0

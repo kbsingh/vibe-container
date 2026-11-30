@@ -1,0 +1,8 @@
+{
+  "session_id": "abc123",
+  "environment": {"working_directory": "/data"},
+  "origin_directory": "/data",
+  "title": "fix the parser bug",
+  "title_source": "auto",
+  "username": "tester"
+}

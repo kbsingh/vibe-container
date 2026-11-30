@@ -1,0 +1,33 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: syntax check (bash -n / sh -n)
+        run: |
+          for f in vibe-container-build vibe-container-run vibe-container-ps vibe-container-update install.sh vibe-container-env.sh tests/*.sh tests/fakebin/*; do
+            bash -n "$f" || { echo "syntax fail: $f"; exit 1; }
+          done
+          sh -n entrypoint.sh
+
+      - name: unit tests (fake podman/curl)
+        run: bash tests/run_tests.sh
+
+      - name: shellcheck (advisory)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck >/dev/null
+          shellcheck -x vibe-container-build vibe-container-run vibe-container-ps vibe-container-update install.sh vibe-container-env.sh entrypoint.sh tests/*.sh tests/fakebin/* \
+            || echo "::warning::shellcheck reported findings (advisory)"
+
+      - name: hadolint (advisory)
+        run: |
+          curl -fsSL https://github.com/hadolint/hadolint/releases/download/v2.12.0/hadolint-Linux-x86_64 -o /tmp/hadolint
+          chmod +x /tmp/hadolint
+          /tmp/hadolint Containerfile || echo "::warning::hadolint reported findings (advisory)"

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Fake curl for tests: answers the PyPI latest-version query with a canned
+# version from $FAKE_PYPI_VERSION.
+echo "{\"info\":{\"version\":\"${FAKE_PYPI_VERSION:-9.9.9}\"}}"
