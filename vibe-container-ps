@@ -48,27 +48,34 @@ fi
 
 # Render the table. The LAST SESSION column shows the newest session recorded
 # in the container's persistent runtime vibe home (<data-dir>/.vibe-home/logs/
-# session, cwd=/data) - read host-side via the vibe.data-dir label.
-PS_JSON="$PS_JSON" python3 - "$LABEL_BUILD_VERSION" "$LABEL_DATA_DIR" <<'PY'
+# session) - read host-side via the vibe.data-dir label.
+PS_JSON="$PS_JSON" python3 - "$LABEL_BUILD_VERSION" "$LABEL_DATA_DIR" "$CONTAINER_DATA_DIR" <<'PY'
 import datetime
 import glob
 import json
 import os
 import sys
 
-build_label, data_label = sys.argv[1], sys.argv[2]
+build_label, data_label, container_cwd = sys.argv[1], sys.argv[2], sys.argv[3]
 rows = json.loads(os.environ["PS_JSON"])
 
 
 def last_session(data_dir):
-    """Newest container session (cwd=/data) in this data dir's vibe state."""
+    """Newest session whose working directory is the container's /data.
+
+    mistral-vibe stores the cwd in meta.json as environment.working_directory
+    (origin_directory records where the session began), under
+    logs/session/<...>/meta.json - match recursively.
+    """
     root = os.path.join(data_dir, ".vibe-home", "logs", "session")
     best = None
-    for meta in glob.glob(os.path.join(root, "*", "meta.json")):
+    for meta in glob.glob(os.path.join(root, "**", "meta.json"), recursive=True):
         try:
             with open(meta) as f:
                 m = json.load(f)
-            if m.get("cwd") != "/data":
+            env = m.get("environment") or {}
+            cwds = {env.get("working_directory"), m.get("origin_directory")}
+            if container_cwd not in cwds:
                 continue
             mt = os.path.getmtime(meta)
             if best is None or mt > best[0]:
