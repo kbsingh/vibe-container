@@ -78,6 +78,12 @@ commented `hooks.toml.example`. The directory is mounted read-only into every
 container, so templates are always safe from modification by the container.
 Set `VIBE_CONTAINER_TPL_DIR` to use several template sets.
 
+## Detach and Attach
+
+* the attach/detach flow works at the podman level, Ctrl+P + Ctrl+Q will detach you
+* `vibe-container-ps` will find you the container name
+* `podman attach <container-name>` gets you back, reattached
+
 ## Updating and upgrading
 
 Updates happen by **rebuilding the image**, never inside a container: containers are `--rm`, so the image is the source of truth. (The template config sets `enable_update_checks = false`; an in-container `vibe update` would be lost on exit anyway.)
@@ -123,4 +129,5 @@ What that means day to day:
 - To update vibe, see "Updating and upgrading" below (usually
   `vibe-container-update`); the new image gets a new versioned tag and
   `latest` moves to it. Old tags stay available for rollback via `--image`.
+
 
