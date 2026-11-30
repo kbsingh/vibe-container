@@ -34,7 +34,10 @@ esac
 command -v podman >/dev/null 2>&1 || { echo "vibe-container-ps: podman not found (sudo dnf install podman)" >&2; exit 1; }
 mapfile -t PODMAN_EXTRA < <(vibe_container_podman_extra_args)
 
-if [[ -z "$(podman "${PODMAN_EXTRA[@]}" ps "${ps_args[@]}" --format '{{.Names}}')" ]]; then
+# JSON output: label access via go templates varies across podman versions,
+# JSON gives Labels as a plain map.
+PS_JSON="$(podman "${PODMAN_EXTRA[@]}" ps "${ps_args[@]}" --format json)"
+if [[ -z "$PS_JSON" || "$PS_JSON" == "[]" ]]; then
     if [[ "$show_all" -eq 1 ]]; then
         echo "No vibe containers found (including stopped ones)."
     else
@@ -43,8 +46,30 @@ if [[ -z "$(podman "${PODMAN_EXTRA[@]}" ps "${ps_args[@]}" --format '{{.Names}}'
     exit 0
 fi
 
-podman "${PODMAN_EXTRA[@]}" ps "${ps_args[@]}" --format \
-    "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{index .Labels \"$LABEL_BUILD_VERSION\"}}\t{{index .Labels \"$LABEL_DATA_DIR\"}}"
+PS_JSON="$PS_JSON" python3 - "$LABEL_BUILD_VERSION" "$LABEL_DATA_DIR" <<'PY'
+import json
+import os
+import sys
+
+build_label, data_label = sys.argv[1], sys.argv[2]
+rows = json.loads(os.environ["PS_JSON"])
+cols = ["NAMES", "IMAGE", "STATUS", "VIBE BUILD", "DATA DIR"]
+data = []
+for r in rows:
+    labels = r.get("Labels") or {}
+    names = r.get("Names") or [r.get("Name", "?")]
+    data.append([
+        names[0] if isinstance(names, list) else str(names),
+        r.get("Image", "?"),
+        r.get("Status", "?"),
+        labels.get(build_label, "-"),
+        labels.get(data_label, "-"),
+    ])
+widths = [max(len(row[i]) for row in [cols] + data) for i in range(len(cols))]
+print("  ".join(cols[i].ljust(widths[i]) for i in range(len(cols))))
+for row in data:
+    print("  ".join(row[i].ljust(widths[i]) for i in range(len(cols))))
+PY
 
 # Last activity: newest session recorded under the shared vibe home whose cwd
 # was /data (i.e. a session run inside a vibe container).
