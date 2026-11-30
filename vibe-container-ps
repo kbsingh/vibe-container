@@ -5,9 +5,9 @@
 #
 # Shows every container labeled vibe.container=true: name, image (the tag
 # shows the vibe version + build date), podman status, the vibe build version
-# from the image label, and the host data dir it is working on. Below the
-# table, the newest container session from the shared $VIBE_HOME is shown as
-# a "what was it doing last" line. --all also lists stopped containers.
+# from the image label, the host data dir it is working on, and the newest
+# session in that data dir's persistent runtime vibe state (LAST SESSION).
+# --all also lists stopped containers.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
@@ -46,63 +46,59 @@ if [[ -z "$PS_JSON" || "$PS_JSON" == "[]" ]]; then
     exit 0
 fi
 
+# Render the table. The LAST SESSION column shows the newest session recorded
+# in the container's persistent runtime vibe home (<data-dir>/.vibe-home/logs/
+# session, cwd=/data) - read host-side via the vibe.data-dir label.
 PS_JSON="$PS_JSON" python3 - "$LABEL_BUILD_VERSION" "$LABEL_DATA_DIR" <<'PY'
-import json
-import os
-import sys
-
-build_label, data_label = sys.argv[1], sys.argv[2]
-rows = json.loads(os.environ["PS_JSON"])
-cols = ["NAMES", "IMAGE", "STATUS", "VIBE BUILD", "DATA DIR"]
-data = []
-for r in rows:
-    labels = r.get("Labels") or {}
-    names = r.get("Names") or [r.get("Name", "?")]
-    data.append([
-        names[0] if isinstance(names, list) else str(names),
-        r.get("Image", "?"),
-        r.get("Status", "?"),
-        labels.get(build_label, "-"),
-        labels.get(data_label, "-"),
-    ])
-widths = [max(len(row[i]) for row in [cols] + data) for i in range(len(cols))]
-print("  ".join(cols[i].ljust(widths[i]) for i in range(len(cols))))
-for row in data:
-    print("  ".join(row[i].ljust(widths[i]) for i in range(len(cols))))
-PY
-
-# Last activity: newest session recorded under the shared vibe home whose cwd
-# was /data (i.e. a session run inside a vibe container).
-VIBE_HOME_HOST="${VIBE_HOME:-$HOME/.vibe}"
-SESSION_DIR="$VIBE_HOME_HOST/logs/session"
-if [[ -d "$SESSION_DIR" ]] && command -v python3 >/dev/null 2>&1; then
-    info="$(python3 - "$SESSION_DIR" <<'PY' 2>/dev/null || true
 import datetime
 import glob
 import json
 import os
 import sys
 
-root = sys.argv[1]
-best = None
-for meta in glob.glob(os.path.join(root, "*", "meta.json")):
-    try:
-        with open(meta) as f:
-            m = json.load(f)
-        if m.get("cwd") != "/data":
-            continue
-        mt = os.path.getmtime(meta)
-        if best is None or mt > best[0]:
-            best = (mt, m)
-    except Exception:
-        pass
-if best:
-    title = best[1].get("title") or "(untitled session)"
-    when = datetime.datetime.fromtimestamp(best[0]).strftime("%Y-%m-%d %H:%M")
-    print(f"{title} (last activity {when})")
+build_label, data_label = sys.argv[1], sys.argv[2]
+rows = json.loads(os.environ["PS_JSON"])
+
+
+def last_session(data_dir):
+    """Newest container session (cwd=/data) in this data dir's vibe state."""
+    root = os.path.join(data_dir, ".vibe-home", "logs", "session")
+    best = None
+    for meta in glob.glob(os.path.join(root, "*", "meta.json")):
+        try:
+            with open(meta) as f:
+                m = json.load(f)
+            if m.get("cwd") != "/data":
+                continue
+            mt = os.path.getmtime(meta)
+            if best is None or mt > best[0]:
+                best = (mt, m)
+        except Exception:
+            pass
+    if best:
+        title = best[1].get("title") or "(untitled session)"
+        when = datetime.datetime.fromtimestamp(best[0]).strftime("%Y-%m-%d %H:%M")
+        return f"{title} @ {when}"
+    return "-"
+
+
+cols = ["NAMES", "IMAGE", "STATUS", "VIBE BUILD", "DATA DIR", "LAST SESSION"]
+data = []
+for r in rows:
+    labels = r.get("Labels") or {}
+    names = r.get("Names") or [r.get("Name", "?")]
+    name = names[0] if isinstance(names, list) else str(names)
+    data_dir = labels.get(data_label, "")
+    data.append([
+        name,
+        r.get("Image", "?"),
+        r.get("Status", "?"),
+        labels.get(build_label, "-"),
+        data_dir or "-",
+        last_session(data_dir) if data_dir else "-",
+    ])
+widths = [max(len(row[i]) for row in [cols] + data) for i in range(len(cols))]
+print("  ".join(cols[i].ljust(widths[i]) for i in range(len(cols))))
+for row in data:
+    print("  ".join(row[i].ljust(widths[i]) for i in range(len(cols))))
 PY
-)"
-    if [[ -n "$info" ]]; then
-        echo "Last container session activity: $info"
-    fi
-fi
