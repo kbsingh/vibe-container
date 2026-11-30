@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# vibe-container-ps - list the vibe containers on this machine.
+#
+# Usage: vibe-container-ps [--all]
+#
+# Shows every container labeled vibe.container=true: name, image (the tag
+# shows the vibe version + build date), podman status, the vibe build version
+# from the image label, and the host data dir it is working on. Below the
+# table, the newest container session from the shared $VIBE_HOME is shown as
+# a "what was it doing last" line. --all also lists stopped containers.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+if [[ -f "$SCRIPT_DIR/vibe-container-env.sh" ]]; then
+    ENV_FILE="$SCRIPT_DIR/vibe-container-env.sh"
+else
+    ENV_FILE="${XDG_DATA_HOME:-$HOME/.local/share}/vibe-container/vibe-container-env.sh"
+fi
+[[ -f "$ENV_FILE" ]] || { echo "vibe-container-ps: cannot find vibe-container-env.sh; run install.sh first" >&2; exit 1; }
+# shellcheck source=vibe-container-env.sh
+source "$ENV_FILE"
+
+ps_args=(--filter "label=$LABEL_MARKER")
+case "${1:-}" in
+    "") ;;
+    --all|-a) ps_args+=(-a) ;;
+    -h|--help)
+        echo "Usage: vibe-container-ps [--all]"
+        exit 0 ;;
+    *) echo "vibe-container-ps: unknown option: $1 (usage: vibe-container-ps [--all])" >&2; exit 2 ;;
+esac
+
+command -v podman >/dev/null 2>&1 || { echo "vibe-container-ps: podman not found (sudo dnf install podman)" >&2; exit 1; }
+
+if [[ -z "$(podman ps "${ps_args[@]}" --format '{{.Names}}')" ]]; then
+    if [[ ${#ps_args[@]} -gt 1 ]]; then
+        echo "No vibe containers found (including stopped ones)."
+    else
+        echo "No vibe containers running. Start one with: vibe-container-run <data-dir>"
+    fi
+    exit 0
+fi
+
+podman ps "${ps_args[@]}" --format \
+    "table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Label \"$LABEL_BUILD_VERSION\"}}\t{{.Label \"$LABEL_DATA_DIR\"}}"
+
+# Last activity: newest session recorded under the shared vibe home whose cwd
+# was /data (i.e. a session run inside a vibe container).
+VIBE_HOME_HOST="${VIBE_HOME:-$HOME/.vibe}"
+SESSION_DIR="$VIBE_HOME_HOST/logs/session"
+if [[ -d "$SESSION_DIR" ]] && command -v python3 >/dev/null 2>&1; then
+    info="$(python3 - "$SESSION_DIR" <<'PY' 2>/dev/null || true
+import datetime
+import glob
+import json
+import os
+import sys
+
+root = sys.argv[1]
+best = None
+for meta in glob.glob(os.path.join(root, "*", "meta.json")):
+    try:
+        with open(meta) as f:
+            m = json.load(f)
+        if m.get("cwd") != "/data":
+            continue
+        mt = os.path.getmtime(meta)
+        if best is None or mt > best[0]:
+            best = (mt, m)
+    except Exception:
+        pass
+if best:
+    title = best[1].get("title") or "(untitled session)"
+    when = datetime.datetime.fromtimestamp(best[0]).strftime("%Y-%m-%d %H:%M")
+    print(f"{title} (last activity {when})")
+PY
+)"
+    if [[ -n "$info" ]]; then
+        echo "Last container session activity: $info"
+    fi
+fi
